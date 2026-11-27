@@ -1,0 +1,75 @@
+[package]
+name          = "miniwire"
+version       = "0.1.0"
+edition       = "2024"
+rust-version  = "1.88"
+description   = "Sans-I/O no_std wire-protocol pipeline for embedded streams & datagrams: pluggable framing, checksums, headers, and codecs (COBS, CRC, Postcard)"
+license       = "MPL-2.0"
+readme        = "README.md"
+repository    = "https://github.com/pzarczynski/miniwire"
+documentation = "https://docs.rs/miniwire"
+keywords      = ["cobs", "framing", "crc", "postcard", "embedded"]
+categories    = ["no-std", "no-std::no-alloc", "embedded", "encoding", "network-programming"]
+exclude       = [".gitignore", ".github/", "justfile", "rustfmt.toml"]
+
+[features]
+default  = []
+zerocopy = ["dep:zerocopy"]
+crc      = ["dep:crc"]
+postcard = ["dep:serde", "dep:postcard"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
+
+[lints.rustdoc]
+bare_urls                    = "warn"
+broken_intra_doc_links       = "warn"
+invalid_codeblock_attributes = "warn"
+invalid_html_tags            = "warn"
+private_intra_doc_links      = "warn"
+redundant_explicit_links     = "warn"
+unescaped_backticks          = "warn"
+
+[dependencies]
+crc       = { version = "3.2.1",   default-features = false, optional = true }
+postcard  = { version = "1.2",     default-features = false, optional = true }
+serde     = { version = "1.0.210", default-features = false, optional = true }
+zerocopy  = { version = "0.8",     default-features = false, optional = true }
+
+[dev-dependencies]
+serde    = { version = "1.0.210", default-features = false, features = ["derive"] }
+zerocopy = { version = "0.8",     default-features = false, features = ["derive"] }
+
+[[test]]
+name = "core"
+
+[[test]]
+name = "crc"
+required-features = ["crc"]
+
+[[test]]
+name = "postcard"
+required-features = ["postcard"]
+
+[[test]]
+name = "zerocopy"
+required-features = ["zerocopy"]
+
+[[test]]
+name = "pipeline"
+required-features = ["crc", "postcard"]
+
+[[example]]
+name = "basic"
+
+[[example]]
+name = "telemetry"
+required-features = ["crc", "postcard"]
+
+[[example]]
+name = "routing_and_relay"
+required-features = ["crc", "postcard", "zerocopy"]

@@ -1,0 +1,13 @@
+edition = "2024"
+style_edition = "2024"
+max_width = 100
+newline_style = "Unix"
+use_small_heuristics = "Max"
+use_field_init_shorthand = true
+
+# Nightly options (`cargo +nightly fmt`)
+unstable_features = true
+struct_field_align_threshold = 20
+enum_discrim_align_threshold = 20
+imports_granularity = "Module"
+group_imports = "StdExternalCrate"
