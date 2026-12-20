@@ -1,6 +1,31 @@
 use super::{DeframeStatus, Deframer, FrameEncoder, Framer};
 use crate::error::BufferFull;
 
+/// Finds the index of the first `0x00` byte using safe word-at-a-time (SWAR) scanning.
+#[inline]
+fn find_zero(bytes: &[u8]) -> Option<usize> {
+    const WORD: usize = core::mem::size_of::<usize>();
+    const LO: usize = usize::from_ne_bytes([0x01; WORD]);
+    const HI: usize = usize::from_ne_bytes([0x80; WORD]);
+
+    let (chunks, tail) = bytes.as_chunks::<WORD>();
+    let mut offset = 0;
+    for chunk in chunks {
+        let word = usize::from_ne_bytes(*chunk);
+        let has_zero = word.wrapping_sub(LO) & !word & HI;
+        if has_zero != 0 {
+            // Note: on the first zero byte in a word, lower bytes are all non-zero so
+            // `word.wrapping_sub(LO)` only borrows into the zero byte itself (never past it).
+            #[cfg(target_endian = "little")]
+            return Some(offset + (has_zero.trailing_zeros() as usize >> 3));
+            #[cfg(not(target_endian = "little"))]
+            return chunk.iter().position(|&b| b == 0x00).map(|i| offset + i);
+        }
+        offset += WORD;
+    }
+    tail.iter().position(|&b| b == 0x00).map(|i| offset + i)
+}
+
 /// Consistent Overhead Byte Stuffing ([`Framer`] + [`Deframer`]) delimited by `0x00`.
 ///
 /// - **Encoding**: emits minimal COBS (omits the redundant trailing `0x01` after a `0xFF` block;
@@ -35,6 +60,7 @@ pub struct CobsEncoder<'a> {
 }
 
 impl FrameEncoder for CobsEncoder<'_> {
+    #[inline]
     fn encode(&mut self, mut input: &[u8]) -> Result<(), BufferFull> {
         if self.failed {
             return Err(BufferFull);
@@ -61,7 +87,7 @@ impl FrameEncoder for CobsEncoder<'_> {
             }
 
             let max_run = usize::from(0xFF - self.code).min(input.len());
-            let run = input[..max_run].iter().position(|&b| b == 0x00).unwrap_or(max_run);
+            let run = find_zero(&input[..max_run]).unwrap_or(max_run);
             let Some(end) = self.write_idx.checked_add(run) else {
                 self.failed = true;
                 return Err(BufferFull);
@@ -148,91 +174,98 @@ impl Deframer for Cobs {
         input: &mut &[u8],
         buf: &'b mut [u8],
     ) -> DeframeStatus<'b> {
-        loop {
-            match state.phase {
+        let mut phase = state.phase;
+        let mut len = state.len;
+        let mut rem_input = *input;
+
+        let status = loop {
+            match phase {
                 DecodePhase::Idle => {
-                    let Some(pos) = input.iter().position(|&b| b != 0x00) else {
-                        *input = &[];
-                        return DeframeStatus::NeedMore;
+                    let Some(pos) = rem_input.iter().position(|&b| b != 0x00) else {
+                        rem_input = &[];
+                        break DeframeStatus::NeedMore;
                     };
-                    let byte = input[pos];
-                    *input = &input[pos + 1..];
-                    state.phase =
-                        DecodePhase::Block { remaining: byte - 1, implicit_zero: byte != 0xFF };
+                    let byte = rem_input[pos];
+                    rem_input = &rem_input[pos + 1..];
+                    phase = DecodePhase::Block { remaining: byte - 1, implicit_zero: byte != 0xFF };
                 }
                 DecodePhase::Discard => {
-                    let Some(pos) = input.iter().position(|&b| b == 0x00) else {
-                        *input = &[];
-                        return DeframeStatus::NeedMore;
+                    let Some(pos) = find_zero(rem_input) else {
+                        rem_input = &[];
+                        break DeframeStatus::NeedMore;
                     };
-                    *input = &input[pos + 1..];
-                    state.phase = DecodePhase::Idle;
-                    state.len = 0;
+                    rem_input = &rem_input[pos + 1..];
+                    phase = DecodePhase::Idle;
+                    len = 0;
                 }
                 DecodePhase::Block { remaining: 0, implicit_zero } => {
-                    let Some((&byte, rest)) = input.split_first() else {
-                        return DeframeStatus::NeedMore;
+                    let Some((&byte, rest)) = rem_input.split_first() else {
+                        break DeframeStatus::NeedMore;
                     };
-                    *input = rest;
+                    rem_input = rest;
                     if byte == 0x00 {
-                        let frame_len = state.len;
-                        state.len = 0;
-                        state.phase = DecodePhase::Idle;
-                        return match buf.get(..frame_len) {
+                        let frame_len = len;
+                        len = 0;
+                        phase = DecodePhase::Idle;
+                        break match buf.get(..frame_len) {
                             Some(frame) => DeframeStatus::Frame(frame),
                             None => DeframeStatus::FrameTooLong,
                         };
                     }
                     if implicit_zero {
-                        if let Some(slot) = buf.get_mut(state.len) {
+                        if let Some(slot) = buf.get_mut(len) {
                             *slot = 0x00;
-                            state.len += 1;
+                            len += 1;
                         } else {
-                            state.phase = DecodePhase::Discard;
-                            state.len = 0;
-                            return DeframeStatus::FrameTooLong;
+                            phase = DecodePhase::Discard;
+                            len = 0;
+                            break DeframeStatus::FrameTooLong;
                         }
                     }
-                    state.phase =
-                        DecodePhase::Block { remaining: byte - 1, implicit_zero: byte != 0xFF };
+                    phase = DecodePhase::Block { remaining: byte - 1, implicit_zero: byte != 0xFF };
                 }
                 DecodePhase::Block { remaining, implicit_zero } => {
-                    let Some((&first, rest)) = input.split_first() else {
-                        return DeframeStatus::NeedMore;
+                    let Some((&first, rest)) = rem_input.split_first() else {
+                        break DeframeStatus::NeedMore;
                     };
-                    let dst = buf.get_mut(state.len..).unwrap_or(&mut []);
+                    let dst = buf.get_mut(len..).unwrap_or(&mut []);
                     if dst.is_empty() {
-                        *input = rest;
+                        rem_input = rest;
                         if first == 0x00 {
-                            state.phase = DecodePhase::Idle;
-                            state.len = 0;
-                            return DeframeStatus::InvalidFraming;
+                            phase = DecodePhase::Idle;
+                            len = 0;
+                            break DeframeStatus::InvalidFraming;
                         }
-                        state.phase = DecodePhase::Discard;
-                        state.len = 0;
-                        return DeframeStatus::FrameTooLong;
+                        phase = DecodePhase::Discard;
+                        len = 0;
+                        break DeframeStatus::FrameTooLong;
                     }
 
-                    let limit = usize::from(remaining).min(input.len()).min(dst.len());
-                    let chunk = &input[..limit];
-                    if let Some(zero_pos) = chunk.iter().position(|&b| b == 0x00) {
-                        *input = &input[zero_pos + 1..];
-                        state.phase = DecodePhase::Idle;
-                        state.len = 0;
-                        return DeframeStatus::InvalidFraming;
+                    let limit = usize::from(remaining).min(rem_input.len()).min(dst.len());
+                    let chunk = &rem_input[..limit];
+                    if let Some(zero_pos) = find_zero(chunk) {
+                        rem_input = &rem_input[zero_pos + 1..];
+                        phase = DecodePhase::Idle;
+                        len = 0;
+                        break DeframeStatus::InvalidFraming;
                     }
 
                     dst[..limit].copy_from_slice(chunk);
-                    state.len += limit;
-                    *input = &input[limit..];
+                    len += limit;
+                    rem_input = &rem_input[limit..];
                     #[expect(
                         clippy::cast_possible_truncation,
                         reason = "limit <= usize::from(remaining) <= u8::MAX"
                     )]
                     let next_remaining = remaining - limit as u8;
-                    state.phase = DecodePhase::Block { remaining: next_remaining, implicit_zero };
+                    phase = DecodePhase::Block { remaining: next_remaining, implicit_zero };
                 }
             }
-        }
+        };
+
+        state.phase = phase;
+        state.len = len;
+        *input = rem_input;
+        status
     }
 }
