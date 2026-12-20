@@ -173,6 +173,7 @@ impl<F: Framer, C: Checksum> Encoder<F, C> {
     ///     .unwrap();
     /// assert!(len <= encoder.max_len(1 + 2 + 4));
     /// ```
+    #[inline]
     pub fn frame<E, W>(&self, out: &mut [u8], write: W) -> Result<usize, E>
     where
         E: From<BufferFull>,
