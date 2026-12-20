@@ -1,0 +1,22 @@
+[package]
+name         = "miniwire-benchmarks"
+description  = "Host-side benchmarks for `miniwire` crate"
+version      = "0.0.0"
+edition      = "2024"
+publish      = false
+rust-version = "1.88"
+
+[dependencies]
+cobs     = "0.5.1"
+corncobs = "0.1.4"
+miniwire = { path = "..", features = ["crc", "postcard", "zerocopy"] }
+postcard = "1.2.0"
+serde    = { version = "1.0.210", default-features = false, features = ["derive"] }
+
+[dev-dependencies]
+divan    = "0.1.21"
+zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
+
+[[bench]]
+name    = "wall"
+harness = false

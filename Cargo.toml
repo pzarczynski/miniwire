@@ -10,7 +10,11 @@ repository    = "https://github.com/pzarczynski/miniwire"
 documentation = "https://docs.rs/miniwire"
 keywords      = ["cobs", "framing", "crc", "postcard", "embedded"]
 categories    = ["no-std", "no-std::no-alloc", "embedded", "encoding", "network-programming"]
-exclude       = [".gitignore", ".github/", "justfile", "rustfmt.toml"]
+exclude       = [".gitignore", ".github/", "justfile", "rustfmt.toml", "benchmarks", "fw-bench"]
+
+[workspace]
+members = ["benchmarks"]
+exclude = ["fw-bench"]
 
 [features]
 default  = []
