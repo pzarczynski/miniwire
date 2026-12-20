@@ -24,16 +24,20 @@ struct EmitFlavor<'a, E, F> {
 }
 
 impl<E, F: FnMut(&[u8]) -> Result<(), E>> EmitFlavor<'_, E, F> {
-    #[inline]
     fn emit_chunk(&mut self, data: &[u8]) -> ::postcard::Result<()> {
+        if self.sink_err.is_some() {
+            return Err(::postcard::Error::SerializeBufferFull);
+        }
         (self.emit)(data).map_err(|err| {
             *self.sink_err = Some(err);
             ::postcard::Error::SerializeBufferFull
         })
     }
 
-    #[inline]
     fn flush(&mut self) -> ::postcard::Result<()> {
+        if self.sink_err.is_some() {
+            return Err(::postcard::Error::SerializeBufferFull);
+        }
         if self.len > 0 {
             let len = self.len;
             self.len = 0;
@@ -51,22 +55,19 @@ impl<E, F: FnMut(&[u8]) -> Result<(), E>> Flavor for EmitFlavor<'_, E, F> {
 
     #[inline]
     fn try_push(&mut self, data: u8) -> ::postcard::Result<()> {
-        if self.sink_err.is_some() {
-            return Err(::postcard::Error::SerializeBufferFull);
+        if let Some(slot) = self.buf.get_mut(self.len) {
+            *slot = data;
+            self.len += 1;
+            return Ok(());
         }
-        if self.len == EMIT_BUF_LEN {
-            self.flush()?;
-        }
-        self.buf[self.len] = data;
-        self.len += 1;
+        self.flush()?;
+        self.buf[0] = data;
+        self.len = 1;
         Ok(())
     }
 
     #[inline]
     fn try_extend(&mut self, data: &[u8]) -> ::postcard::Result<()> {
-        if self.sink_err.is_some() {
-            return Err(::postcard::Error::SerializeBufferFull);
-        }
         if data.is_empty() {
             return Ok(());
         }
@@ -75,8 +76,8 @@ impl<E, F: FnMut(&[u8]) -> Result<(), E>> Flavor for EmitFlavor<'_, E, F> {
             return self.emit_chunk(data);
         }
         let end = self.len + data.len();
-        if end <= EMIT_BUF_LEN {
-            self.buf[self.len..end].copy_from_slice(data);
+        if let Some(dst) = self.buf.get_mut(self.len..end) {
+            dst.copy_from_slice(data);
             self.len = end;
             return Ok(());
         }
@@ -88,9 +89,6 @@ impl<E, F: FnMut(&[u8]) -> Result<(), E>> Flavor for EmitFlavor<'_, E, F> {
 
     #[inline]
     fn finalize(mut self) -> ::postcard::Result<Self::Output> {
-        if self.sink_err.is_some() {
-            return Err(::postcard::Error::SerializeBufferFull);
-        }
         self.flush()
     }
 }
