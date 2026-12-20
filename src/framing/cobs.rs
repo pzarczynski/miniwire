@@ -243,14 +243,30 @@ impl Deframer for Cobs {
 
                     let limit = usize::from(remaining).min(rem_input.len()).min(dst.len());
                     let chunk = &rem_input[..limit];
-                    if let Some(zero_pos) = find_zero(chunk) {
-                        rem_input = &rem_input[zero_pos + 1..];
-                        phase = DecodePhase::Idle;
-                        len = 0;
-                        break DeframeStatus::InvalidFraming;
+                    if limit < core::mem::size_of::<usize>() {
+                        let mut bad = None;
+                        for (i, (d, &b)) in dst[..limit].iter_mut().zip(chunk).enumerate() {
+                            if b == 0x00 {
+                                bad = Some(i);
+                                break;
+                            }
+                            *d = b;
+                        }
+                        if let Some(zero_pos) = bad {
+                            rem_input = &rem_input[zero_pos + 1..];
+                            phase = DecodePhase::Idle;
+                            len = 0;
+                            break DeframeStatus::InvalidFraming;
+                        }
+                    } else {
+                        if let Some(zero_pos) = find_zero(chunk) {
+                            rem_input = &rem_input[zero_pos + 1..];
+                            phase = DecodePhase::Idle;
+                            len = 0;
+                            break DeframeStatus::InvalidFraming;
+                        }
+                        dst[..limit].copy_from_slice(chunk);
                     }
-
-                    dst[..limit].copy_from_slice(chunk);
                     len += limit;
                     rem_input = &rem_input[limit..];
                     #[expect(

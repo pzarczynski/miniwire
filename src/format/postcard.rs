@@ -24,6 +24,7 @@ struct EmitFlavor<'a, E, F> {
 }
 
 impl<E, F: FnMut(&[u8]) -> Result<(), E>> EmitFlavor<'_, E, F> {
+    #[inline]
     fn emit_chunk(&mut self, data: &[u8]) -> ::postcard::Result<()> {
         if self.sink_err.is_some() {
             return Err(::postcard::Error::SerializeBufferFull);
@@ -34,6 +35,7 @@ impl<E, F: FnMut(&[u8]) -> Result<(), E>> EmitFlavor<'_, E, F> {
         })
     }
 
+    #[inline]
     fn flush(&mut self) -> ::postcard::Result<()> {
         if self.sink_err.is_some() {
             return Err(::postcard::Error::SerializeBufferFull);
