@@ -17,9 +17,9 @@ pub fn paint(buf: &mut [u32]) {
 pub fn high_water_bytes(buf: &[u32]) -> usize {
     let untouched = buf
         .iter()
-        .take_while(|&&word| {
+        .take_while(|word| {
             // SAFETY: Volatile read of initialized watermark storage.
-            unsafe { core::ptr::read_volatile(&word) == WATERMARK }
+            unsafe { core::ptr::read_volatile(*word) == WATERMARK }
         })
         .count();
     (buf.len() - untouched) * core::mem::size_of::<u32>()
