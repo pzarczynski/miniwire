@@ -30,7 +30,7 @@
 //! }
 //! ```
 //!
-//! # Cargo Features
+//! # Cargo features
 //!
 //! Default features are empty (zero dependencies). Optional dependencies are re-exported under
 //! `reexports` (see its docs regarding derive macros).

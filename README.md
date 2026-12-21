@@ -1,7 +1,8 @@
 # miniwire
 
+[![CI](https://github.com/pzarczynski/miniwire/actions/workflows/ci.yml/badge.svg)](https://github.com/pzarczynski/miniwire/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/miniwire.svg)](https://crates.io/crates/miniwire)
-[![docs.rs](https://docs.rs/miniwire/badge.svg)](https://docs.rs/miniwire)
+[![docs.rs](https://img.shields.io/docsrs/miniwire)](https://docs.rs/miniwire)
 [![no_std](https://img.shields.io/badge/no__std-compatible-brightgreen.svg)](https://docs.rust-lang.org/reference/names/preludes.html#no_std)
 [![MSRV](https://img.shields.io/badge/MSRV-1.88-blue.svg)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field)
 [![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](https://opensource.org/licenses/MPL-2.0)
@@ -165,6 +166,10 @@ cargo run --example basic
 cargo run --example telemetry --features crc,postcard
 cargo run --example routing_and_relay --all-features
 ```
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## License
 

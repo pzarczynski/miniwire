@@ -183,7 +183,8 @@ impl Deframer for Cobs {
                     };
                     let byte = rem_input[pos];
                     rem_input = &rem_input[pos + 1..];
-                    phase = DecodePhase::Block { remaining: byte - 1, implicit_zero: byte != 0xFF };
+                    phase =
+                        DecodePhase::Block { remaining: byte - 1, implicit_zero: byte != 0xFF };
                 }
                 DecodePhase::Discard => {
                     let Some(pos) = find_zero(rem_input) else {
@@ -218,7 +219,8 @@ impl Deframer for Cobs {
                             break DeframeStatus::FrameTooLong;
                         }
                     }
-                    phase = DecodePhase::Block { remaining: byte - 1, implicit_zero: byte != 0xFF };
+                    phase =
+                        DecodePhase::Block { remaining: byte - 1, implicit_zero: byte != 0xFF };
                 }
                 DecodePhase::Block { remaining, implicit_zero } => {
                     let Some((&first, rest)) = rem_input.split_first() else {
