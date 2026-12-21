@@ -29,7 +29,7 @@ const TX_BUF: usize = Cobs::max_encoded_len(RX_BUF);
 
 ### 2. Encode a frame
 
-Header, payload, checksum, and framing are written directly into `tx` in a single pass with no intermediate buffer:
+For `Cobs` and `NoFraming`, `encode` and `encode_with_header` frame in place inside `tx` with no scratch buffer:
 
 ```rust
 # use miniwire::prelude::*;
@@ -115,37 +115,51 @@ let n = ENCODER
 
 ### Custom stages
 
-`Encode` and `Header` write through an `emit` closure, so wrapping another codec is a single method:
+`Encode` and `Header` write through `Writer`, so wrapping another codec only takes `write`:
 
 ```rust
 # use core::convert::Infallible;
 # use miniwire::error::EncodeError;
-# use miniwire::format::Encode;
+# use miniwire::format::{Encode, Writer};
 struct BeU32;
 
 impl Encode<u32> for BeU32 {
     type Error = Infallible;
 
-    fn encode<E, F>(&self, value: &u32, mut emit: F) -> Result<(), EncodeError<Infallible, E>>
-    where
-        F: FnMut(&[u8]) -> Result<(), E>,
-    {
-        emit(&value.to_be_bytes()).map_err(EncodeError::Sink)
+    fn encode<W: Writer + ?Sized>(
+        &self,
+        value: &u32,
+        out: &mut W,
+    ) -> Result<(), EncodeError<Infallible, W::Error>> {
+        out.write(&value.to_be_bytes()).map_err(EncodeError::Sink)
     }
 }
 ```
 
-See [examples/routing_and_relay.rs](examples/routing_and_relay.rs) for `peek_header` filtering and zero-copy relay via `VerifiedFrame: AsRef<[u8]>`.
+See [examples/custom_stages.rs](examples/custom_stages.rs) for a complete custom checksum and codec, and [examples/routing_and_relay.rs](examples/routing_and_relay.rs) for `peek_header` filtering and zero-copy relay via `VerifiedFrame: AsRef<[u8]>`.
+
+## Benchmarks
+
+Host medians (x86-64 Linux, `large_bytes`: ~220 B payload with a 200 B byte slice). `naive_cobs` runs separate `postcard`, `crc`, and `cobs` calls over a scratch buffer; `opt` is a hand-tuned baseline using the same CRC table.
+
+| Pipeline | CRC table   |    `opt` | `miniwire` | `naive_cobs` |
+| -------- | ----------- | -------: | ---------: | -----------: |
+| TX       | `Table<1>`  | 453.5 ns |   592.2 ns |     637.2 ns |
+| TX       | `Table<16>` | 239.7 ns |   253.5 ns |     296.0 ns |
+| RX       | `Table<1>`  | 509.7 ns |   607.2 ns |     792.2 ns |
+| RX       | `Table<16>` | 166.6 ns |   259.7 ns |     454.7 ns |
+
+Full tables and notes are in [benchmarks/README.md](benchmarks/README.md).
 
 ## Cargo features
 
 No features are enabled by default.
 
-| Feature    | Enables                                                                | Re-export                       |
-| ---------- | ---------------------------------------------------------------------- | ------------------------------- |
+| Feature    | Enables                                                                  | Re-export                       |
+| ---------- | ------------------------------------------------------------------------ | ------------------------------- |
 | `crc`      | `Checksum` impls for `crc::Crc` (`u8`–`u128`, `NoTable`/`Table<1>`/`16`) | `miniwire::reexports::crc`      |
-| `postcard` | `Postcard` `serde` codec (rejects trailing bytes)                      | `miniwire::reexports::postcard` |
-| `zerocopy` | `Zerocopy<T>` typed wire header wrapper                                | `miniwire::reexports::zerocopy` |
+| `postcard` | `Postcard` `serde` codec (rejects trailing bytes)                        | `miniwire::reexports::postcard` |
+| `zerocopy` | `Zerocopy<T>` typed wire header wrapper                                  | `miniwire::reexports::zerocopy` |
 
 ```toml
 [dependencies]
@@ -163,6 +177,7 @@ serde    = { version = "1", default-features = false, features = ["derive"] }
 
 ```sh
 cargo run --example basic
+cargo run --example custom_stages
 cargo run --example telemetry --features crc,postcard
 cargo run --example routing_and_relay --all-features
 ```

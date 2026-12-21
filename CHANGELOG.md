@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added `format::Writer` (re-exported in `prelude`) with optional `spare`/`advance` hooks for zero-copy slice-backed encoding.
+- Added `Framer::{in_place_head, finish_in_place}` with default streaming fallbacks, implemented for `Cobs` and `NoFraming`.
+- Added `examples/custom_stages.rs` and host benchmark results in `benchmarks/README.md` and `README.md`.
+
+### Changed
+
+- **Breaking:** `Encode::encode` and `Header::encode` now take `out: &mut W` (`W: Writer + ?Sized`) instead of an `emit` closure.
+- `Encoder::encode` and `Encoder::encode_with_header` now frame in place when supported by the framer (avoiding scratch buffers and enabling bulk checksum/framing); use `Encoder::frame` for tightly-sized buffers smaller than `max_len`.
+- `Postcard::encode` now writes directly via `postcard::to_slice` when `Writer::spare` is available, falling back to the 32 B streaming buffer otherwise.
+
 ## [0.1.1] - 2026-12-21
 
 ### Changed
