@@ -1,6 +1,6 @@
 [package]
 name          = "miniwire"
-version       = "0.1.0"
+version       = "0.1.1"
 edition       = "2024"
 rust-version  = "1.88"
 description   = "Sans-I/O no_std wire-protocol pipeline for embedded streams & datagrams: pluggable framing, checksums, headers, and codecs (COBS, CRC, Postcard)"
