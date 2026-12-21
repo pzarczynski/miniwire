@@ -2,14 +2,13 @@ use core::fmt;
 
 use crate::checksum::{Checksum, ChecksumDigest, NoChecksum};
 use crate::error::{BufferFull, EncodeError};
-use crate::format::Encode;
+use crate::format::{Encode, Writer};
 use crate::framing::{FrameEncoder, Framer};
 use crate::header::Header;
 
 /// Builder passed to [`Encoder::frame`].
 ///
-/// Streams bytes into both the [`FrameEncoder`] and [`ChecksumDigest`]. Poisons itself on the
-/// first [`BufferFull`] so subsequent writes fail immediately.
+/// Poisons itself on the first [`BufferFull`] so subsequent writes fail immediately.
 pub struct FrameWriter<'a, F: Framer + 'a, C: Checksum + 'a> {
     encoder: F::Encoder<'a>,
     digest:  C::Digest<'a>,
@@ -50,7 +49,7 @@ impl<'a, F: Framer + 'a, C: Checksum + 'a> FrameWriter<'a, F, C> {
     /// Encodes `header` into the frame.
     #[inline]
     pub fn header<H: Header>(&mut self, header: &H) -> Result<(), BufferFull> {
-        header.encode(|bytes| self.bytes(bytes))
+        header.encode(self)
     }
 
     /// Serializes `value` using `format` into the frame.
@@ -63,8 +62,89 @@ impl<'a, F: Framer + 'a, C: Checksum + 'a> FrameWriter<'a, F, C> {
     where
         S: Encode<T>,
     {
-        format.encode(value, |bytes| self.bytes(bytes))
+        format.encode(value, self)
     }
+}
+
+impl<'a, F: Framer + 'a, C: Checksum + 'a> Writer for FrameWriter<'a, F, C> {
+    type Error = BufferFull;
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) -> Result<(), BufferFull> {
+        self.bytes(bytes)
+    }
+}
+
+struct InPlaceWriter<'a> {
+    buf:    &'a mut [u8],
+    pos:    usize,
+    failed: bool,
+}
+
+impl Writer for InPlaceWriter<'_> {
+    type Error = BufferFull;
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) -> Result<(), BufferFull> {
+        if self.failed {
+            return Err(BufferFull);
+        }
+        let Some(end) = self.pos.checked_add(bytes.len()) else {
+            self.failed = true;
+            return Err(BufferFull);
+        };
+        let Some(dst) = self.buf.get_mut(self.pos..end) else {
+            self.failed = true;
+            return Err(BufferFull);
+        };
+        dst.copy_from_slice(bytes);
+        self.pos = end;
+        Ok(())
+    }
+
+    #[inline]
+    fn spare(&mut self) -> Option<&mut [u8]> {
+        if self.failed {
+            return None;
+        }
+        self.buf.get_mut(self.pos..)
+    }
+
+    #[inline]
+    fn advance(&mut self, len: usize) -> Result<(), BufferFull> {
+        if self.failed {
+            return Err(BufferFull);
+        }
+        let Some(end) = self.pos.checked_add(len).filter(|&e| e <= self.buf.len()) else {
+            self.failed = true;
+            return Err(BufferFull);
+        };
+        self.pos = end;
+        Ok(())
+    }
+}
+
+#[inline]
+fn finalize_in_place<F: Framer, C: Checksum>(
+    framing: &F,
+    checksum: &C,
+    out: &mut [u8],
+    head: usize,
+    body_len: usize,
+) -> Result<usize, BufferFull> {
+    let body_end = head.checked_add(body_len).ok_or(BufferFull)?;
+    let total_len = if C::LEN > 0 {
+        let trailer_end = body_end.checked_add(C::LEN).ok_or(BufferFull)?;
+        let mut digest = checksum.digest();
+        digest.update(out.get(head..body_end).ok_or(BufferFull)?);
+        let sum = digest.finalize();
+        debug_assert_eq!(sum.as_ref().len(), C::LEN);
+        out.get_mut(body_end..trailer_end).ok_or(BufferFull)?.copy_from_slice(sum.as_ref());
+        body_len + C::LEN
+    } else {
+        body_len
+    };
+    framing.finish_in_place(out, head, total_len)
 }
 
 /// Stateless TX pipeline combining a [`Framer`] and a [`Checksum`].
@@ -122,7 +202,7 @@ impl<F: Framer, C: Checksum> Encoder<F, C> {
         self.framing.max_encoded_len(body_len.saturating_add(C::LEN))
     }
 
-    /// Encodes a multi-part frame into `out` in a single pass, returning the wire length written.
+    /// Encodes a multi-part frame into `out`, returning the wire length written.
     ///
     /// On error, `out` may contain partial bytes and must not be transmitted.
     ///
@@ -163,7 +243,8 @@ impl<F: Framer, C: Checksum> Encoder<F, C> {
         Ok(writer.encoder.finalize()?)
     }
 
-    /// Shorthand for [`frame`](Self::frame) with a single formatted payload.
+    /// Encodes a single payload into `out` (see [`encode_with_header`](Self::encode_with_header)
+    /// for buffer sizing).
     #[inline]
     pub fn encode<S, T: ?Sized>(
         &self,
@@ -174,10 +255,15 @@ impl<F: Framer, C: Checksum> Encoder<F, C> {
     where
         S: Encode<T>,
     {
-        self.frame(out, |w| w.payload(format, value))
+        self.encode_with_header(out, &(), format, value)
     }
 
-    /// Shorthand for [`frame`](Self::frame) with one header followed by a formatted payload.
+    /// Encodes `header` followed by `value` into `out`.
+    ///
+    /// Uses [`Framer::in_place_head`] when available so slice-capable formats avoid scratch
+    /// buffers and checksum/framing run in bulk. In-place framing reserves worst-case headroom, so
+    /// size `out` with [`max_len`](Self::max_len) (or use [`frame`](Self::frame) for tightly-sized
+    /// buffers). On error, `out` may contain partial bytes.
     #[inline]
     pub fn encode_with_header<H: Header, S, T: ?Sized>(
         &self,
@@ -189,6 +275,18 @@ impl<F: Framer, C: Checksum> Encoder<F, C> {
     where
         S: Encode<T>,
     {
+        if let Some(head) = self.framing.in_place_head(out.len()) {
+            let limit = out.len().checked_sub(C::LEN).ok_or(BufferFull)?;
+            let body_buf = out.get_mut(head..limit).ok_or(BufferFull)?;
+            let mut writer = InPlaceWriter { buf: body_buf, pos: 0, failed: false };
+            header.encode(&mut writer)?;
+            format.encode(value, &mut writer)?;
+            if writer.failed {
+                return Err(EncodeError::Sink(BufferFull));
+            }
+            let body_len = writer.pos;
+            return Ok(finalize_in_place(&self.framing, &self.checksum, out, head, body_len)?);
+        }
         self.frame(out, |w| {
             w.header(header)?;
             w.payload(format, value)

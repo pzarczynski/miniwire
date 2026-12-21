@@ -7,16 +7,15 @@ use core::convert::Infallible;
 
 use crate::endian::{Be, Le};
 use crate::error::Truncated;
+use crate::format::Writer;
 
 /// Wire header prepended to a frame body (supports fixed-size and variable-length headers).
 pub trait Header: Sized {
     /// Decode error type (e.g. [`Truncated`]).
     type Error;
 
-    /// Emits the header's wire bytes in order via `emit`.
-    fn encode<E, F>(&self, emit: F) -> Result<(), E>
-    where
-        F: FnMut(&[u8]) -> Result<(), E>;
+    /// Writes the header's wire bytes in order to `out`.
+    fn encode<W: Writer + ?Sized>(&self, out: &mut W) -> Result<(), W::Error>;
 
     /// Decodes a header from the start of `bytes`, returning `(header, rest)`.
     fn decode(bytes: &[u8]) -> Result<(Self, &[u8]), Self::Error>;
@@ -26,10 +25,7 @@ impl Header for () {
     type Error = Infallible;
 
     #[inline]
-    fn encode<E, F>(&self, _emit: F) -> Result<(), E>
-    where
-        F: FnMut(&[u8]) -> Result<(), E>,
-    {
+    fn encode<W: Writer + ?Sized>(&self, _out: &mut W) -> Result<(), W::Error> {
         Ok(())
     }
 
@@ -45,11 +41,8 @@ macro_rules! impl_single_byte_header {
             type Error = Truncated;
 
             #[inline]
-            fn encode<E, F>(&self, mut emit: F) -> Result<(), E>
-            where
-                F: FnMut(&[u8]) -> Result<(), E>,
-            {
-                emit(&self.to_ne_bytes())
+            fn encode<W: Writer + ?Sized>(&self, out: &mut W) -> Result<(), W::Error> {
+                out.write(&self.to_ne_bytes())
             }
 
             #[inline]
@@ -71,11 +64,8 @@ macro_rules! impl_endian_int_header {
             type Error = Truncated;
 
             #[inline]
-            fn encode<E, F>(&self, mut emit: F) -> Result<(), E>
-            where
-                F: FnMut(&[u8]) -> Result<(), E>,
-            {
-                emit(&self.0.$to_bytes())
+            fn encode<W: Writer + ?Sized>(&self, out: &mut W) -> Result<(), W::Error> {
+                out.write(&self.0.$to_bytes())
             }
 
             #[inline]
@@ -97,11 +87,8 @@ impl<const N: usize> Header for [u8; N] {
     type Error = Truncated;
 
     #[inline]
-    fn encode<E, F>(&self, mut emit: F) -> Result<(), E>
-    where
-        F: FnMut(&[u8]) -> Result<(), E>,
-    {
-        emit(self)
+    fn encode<W: Writer + ?Sized>(&self, out: &mut W) -> Result<(), W::Error> {
+        out.write(self)
     }
 
     #[inline]

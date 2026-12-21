@@ -1,30 +1,31 @@
 use ::postcard::ser_flavors::Flavor;
 
-use super::{Decode, Encode};
+use super::{Decode, Encode, Writer};
 use crate::error::{EncodeError, PostcardError};
 
 /// `serde` payload codec backed by [`postcard`]; rejects trailing bytes on decode.
 ///
-/// Streams serialized bytes through a 32 B stack buffer into the sink.
+/// Uses [`postcard::to_slice`] directly when [`Writer::spare`] is available, and falls back to a
+/// 32 B stack buffer otherwise.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Postcard;
 
 const EMIT_BUF_LEN: usize = 32;
 
-struct EmitFlavor<'a, E, F> {
-    emit:     F,
-    sink_err: &'a mut Option<E>,
+struct EmitFlavor<'a, W: Writer + ?Sized> {
+    out:      &'a mut W,
+    sink_err: &'a mut Option<W::Error>,
     buf:      [u8; EMIT_BUF_LEN],
     len:      usize,
 }
 
-impl<E, F: FnMut(&[u8]) -> Result<(), E>> EmitFlavor<'_, E, F> {
+impl<W: Writer + ?Sized> EmitFlavor<'_, W> {
     #[inline]
     fn emit_chunk(&mut self, data: &[u8]) -> ::postcard::Result<()> {
         if self.sink_err.is_some() {
             return Err(::postcard::Error::SerializeBufferFull);
         }
-        (self.emit)(data).map_err(|err| {
+        self.out.write(data).map_err(|err| {
             *self.sink_err = Some(err);
             ::postcard::Error::SerializeBufferFull
         })
@@ -38,7 +39,7 @@ impl<E, F: FnMut(&[u8]) -> Result<(), E>> EmitFlavor<'_, E, F> {
         if self.len > 0 {
             let len = self.len;
             self.len = 0;
-            (self.emit)(&self.buf[..len]).map_err(|err| {
+            self.out.write(&self.buf[..len]).map_err(|err| {
                 *self.sink_err = Some(err);
                 ::postcard::Error::SerializeBufferFull
             })?;
@@ -47,7 +48,7 @@ impl<E, F: FnMut(&[u8]) -> Result<(), E>> EmitFlavor<'_, E, F> {
     }
 }
 
-impl<E, F: FnMut(&[u8]) -> Result<(), E>> Flavor for EmitFlavor<'_, E, F> {
+impl<W: Writer + ?Sized> Flavor for EmitFlavor<'_, W> {
     type Output = ();
 
     #[inline]
@@ -94,14 +95,30 @@ impl<T: ::serde::Serialize + ?Sized> Encode<T> for Postcard {
     type Error = ::postcard::Error;
 
     #[inline]
-    fn encode<E, F>(&self, value: &T, emit: F) -> Result<(), EncodeError<Self::Error, E>>
-    where
-        F: FnMut(&[u8]) -> Result<(), E>,
-    {
+    fn encode<W: Writer + ?Sized>(
+        &self,
+        value: &T,
+        out: &mut W,
+    ) -> Result<(), EncodeError<Self::Error, W::Error>> {
+        if let Some(buf) = out.spare() {
+            return match ::postcard::to_slice(value, buf) {
+                Ok(written) => {
+                    let len = written.len();
+                    out.advance(len).map_err(EncodeError::Sink)
+                }
+                Err(::postcard::Error::SerializeBufferFull) => {
+                    // Let `advance` poison the writer and produce its concrete `W::Error`.
+                    let overflow = buf.len().saturating_add(1);
+                    Err(EncodeError::Sink(out.advance(overflow).unwrap_err()))
+                }
+                Err(err) => Err(EncodeError::Format(err)),
+            };
+        }
+
         let mut sink_err = None;
         let result = ::postcard::serialize_with_flavor(
             value,
-            EmitFlavor { emit, sink_err: &mut sink_err, buf: [0u8; EMIT_BUF_LEN], len: 0 },
+            EmitFlavor { out, sink_err: &mut sink_err, buf: [0u8; EMIT_BUF_LEN], len: 0 },
         );
         if let Some(err) = sink_err {
             return Err(EncodeError::Sink(err));

@@ -125,7 +125,7 @@ pub mod prelude {
     #[cfg(feature = "zerocopy")]
     pub use crate::Zerocopy;
     pub use crate::checksum::Checksum;
-    pub use crate::format::{Decode, Encode};
+    pub use crate::format::{Decode, Encode, Writer};
     pub use crate::framing::{Deframer, Framer};
     pub use crate::header::Header;
     pub use crate::{

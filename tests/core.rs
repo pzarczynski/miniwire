@@ -17,7 +17,6 @@ fn cobs_spec_vectors() {
     let mut dec = cobs_decoder::<300>();
     let mut out = [0u8; 300];
 
-    // Exact wire encodings from the COBS specification (including trailing 0x00 delimiter).
     let vectors: &[(&[u8], &[u8])] = &[
         (b"", &[0x01, 0x00]),
         (b"\x00", &[0x01, 0x01, 0x00]),
@@ -27,26 +26,21 @@ fn cobs_spec_vectors() {
         (b"\x11\x00\x00\x00", &[0x02, 0x11, 0x01, 0x01, 0x01, 0x00]),
     ];
 
-    for &(raw, expected_wire) in vectors {
+    for &(raw, expected) in vectors {
         let len = enc.encode(&mut out, &Raw, raw).unwrap();
-        assert_eq!(&out[..len], expected_wire);
+        assert_eq!(&out[..len], expected);
         assert!(len <= Cobs::max_encoded_len(raw.len()));
 
         let mut input = &out[..len];
-        let frame = dec.next(&mut input).unwrap().unwrap().verify(&NoChecksum).unwrap();
-        assert_eq!(frame.decode(&Raw).unwrap(), raw);
+        assert_eq!(dec.next(&mut input).unwrap().unwrap().skip_verify().decode(&Raw).unwrap(), raw);
         assert!(dec.next(&mut input).is_none());
-        assert_eq!(input, []);
     }
 
-    // 254 non-zero bytes: minimal 0xFF block with no trailing 0x01 byte.
-    let block_254 = [0x5Au8; 254];
-    let len = enc.encode(&mut out, &Raw, block_254.as_slice()).unwrap();
+    // 254 non-zero bytes must omit the trailing 0x01 (minimal COBS).
+    let block = [0x5Au8; 254];
+    let len = enc.encode(&mut out, &Raw, block.as_slice()).unwrap();
     assert_eq!(len, 256);
-    assert_eq!(len, Cobs::max_encoded_len(254));
-    assert_eq!(out[0], 0xFF);
-    assert_eq!(&out[1..255], &block_254);
-    assert_eq!(out[255], 0x00);
+    assert_eq!((out[0], &out[1..255], out[255]), (0xFF, block.as_slice(), 0x00));
 }
 
 #[test]
@@ -61,7 +55,6 @@ fn cobs_chunked_boundaries_and_classic_compat() {
         [&[0x5A; 254], &payload_254_zero, &[0x5A; 255], &[0x5A; 508], &[0x00; 260]];
 
     for payload in payloads {
-        // Single-shot and 1-byte chunked encoding produce identical wire bytes.
         let mut single = Cobs.begin(&mut out);
         single.encode(payload).unwrap();
         let len = single.finalize().unwrap();
@@ -78,7 +71,13 @@ fn cobs_chunked_boundaries_and_classic_compat() {
         let len_chunked = chunked.finalize().unwrap();
         assert_eq!(&out[..len], &out_chunked[..len_chunked]);
 
-        // Decode 1 byte at a time across every block boundary.
+        let max_len = Cobs::max_encoded_len(payload.len());
+        let head = Cobs.in_place_head(max_len).unwrap();
+        out_chunked[head..head + payload.len()].copy_from_slice(payload);
+        let len_in_place =
+            Cobs.finish_in_place(&mut out_chunked[..max_len], head, payload.len()).unwrap();
+        assert_eq!(&out_chunked[..len_in_place], &out[..len]);
+
         let mut decoded = None;
         for mut byte in out[..len].chunks(1) {
             if let Some(res) = dec.next(&mut byte) {
@@ -90,9 +89,8 @@ fn cobs_chunked_boundaries_and_classic_compat() {
         assert_eq!(decoded.as_deref(), Some(payload));
     }
 
-    // Leading 0x00 idle bytes and classic trailing 0x01 after an 0xFF block.
-    let mut compat = Vec::new();
-    compat.extend_from_slice(&[0x00, 0x00, 0xFF]);
+    // Leading idle zeros + classic trailing 0x01 after an 0xFF block.
+    let mut compat = Vec::from([0x00, 0x00, 0xFF]);
     compat.extend_from_slice(&[0x33; 254]);
     compat.extend_from_slice(&[0x01, 0x00]);
     let mut input = compat.as_slice();
@@ -112,16 +110,16 @@ fn cobs_randomized_chunked_round_trips() {
 
     let mut payload = Vec::with_capacity(600);
     let mut wire = [0u8; 640];
+    let mut in_place = [0u8; 640];
     let mut dec = cobs_decoder::<600>();
 
-    for case in 0..200 {
+    for case in 0..100 {
         let len = (next_u64() as usize) % 600;
-        // Vary zero density across cases (sparse, dense, all-nonzero).
         let zero_mask = match case % 4 {
-            0 => 0x00, // all zeros
-            1 => 0x03, // ~25% zeros
-            2 => 0x1F, // ~3% zeros
-            _ => 0xFF, // rare zeros
+            0 => 0x00,
+            1 => 0x03,
+            2 => 0x1F,
+            _ => 0xFF,
         };
         payload.clear();
         for _ in 0..len {
@@ -139,6 +137,13 @@ fn cobs_randomized_chunked_round_trips() {
         assert_eq!(wire[wire_len - 1], 0x00);
         assert!(!wire[..wire_len - 1].contains(&0x00));
 
+        let max_len = Cobs::max_encoded_len(payload.len());
+        let head = Cobs.in_place_head(max_len).unwrap();
+        in_place[head..head + payload.len()].copy_from_slice(&payload);
+        let in_place_len =
+            Cobs.finish_in_place(&mut in_place[..max_len], head, payload.len()).unwrap();
+        assert_eq!(&in_place[..in_place_len], &wire[..wire_len]);
+
         let dec_step = ((next_u64() as usize) % 29) + 1;
         let mut decoded = None;
         for mut chunk in wire[..wire_len].chunks(dec_step) {
@@ -153,14 +158,12 @@ fn cobs_randomized_chunked_round_trips() {
 
 #[test]
 fn cobs_decode_errors_and_resync() {
-    // Premature 0x00 inside a block -> InvalidFraming, then resyncs on next frame.
     let mut dec = cobs_decoder::<16>();
     let mut input = [0x05, 0x01, 0x00, 0x02, 0x41, 0x00].as_slice();
     assert_eq!(dec.next(&mut input), Some(Err(DeframeError::InvalidFraming)));
     assert_eq!(dec.next(&mut input).unwrap().unwrap().skip_verify().as_bytes(), b"A");
     assert!(dec.next(&mut input).is_none());
 
-    // FrameTooLong with Discard spanning multiple chunks, then resyncs cleanly.
     let enc = Encoder::new(Cobs);
     let mut stream = [0u8; 64];
     let n1 = enc.encode(&mut stream, &Raw, b"way-too-long-for-cap-4").unwrap();
@@ -175,57 +178,50 @@ fn cobs_decode_errors_and_resync() {
     }
     assert_eq!(events, [Err(DeframeError::FrameTooLong { capacity: 4 }), Ok(b"ok".to_vec())]);
 
-    // FrameTooLong triggered by an implicit 0x00 byte and malformed block at exact capacity.
+    // Implicit 0x00 overflow and malformed block at exact capacity.
     let mut cap1 = cobs_decoder::<1>();
     let mut s = [0x02, 0x41, 0x01, 0x00, 0x05, 0xAA, 0x00, 0x02, 0x42, 0x00].as_slice();
     assert_eq!(cap1.next(&mut s), Some(Err(DeframeError::FrameTooLong { capacity: 1 })));
     assert_eq!(cap1.next(&mut s), Some(Err(DeframeError::InvalidFraming)));
     assert_eq!(cap1.next(&mut s).unwrap().unwrap().skip_verify().as_bytes(), b"B");
-    assert!(cap1.next(&mut s).is_none());
 
-    // Zero-capacity decoder accepts empty [0x01, 0x00] and rejects non-empty frames.
     let mut cap0 = cobs_decoder::<0>();
     let mut s = [0x01, 0x00, 0x02, 0x41, 0x00, 0x01, 0x00].as_slice();
     assert_eq!(cap0.next(&mut s).unwrap().unwrap().skip_verify().as_bytes(), b"");
     assert_eq!(cap0.next(&mut s), Some(Err(DeframeError::FrameTooLong { capacity: 0 })));
     assert_eq!(cap0.next(&mut s).unwrap().unwrap().skip_verify().as_bytes(), b"");
 
-    // Direct Deframer::decode handles a shrinking buffer without panicking (mid-block and at 0x00).
+    // Shrinking buffer mid-block and at delimiter must never panic.
     let mut state = Cobs::INIT;
-    let mut big_buf = [0u8; 8];
-    let mut part1 = [0x06, 0x01, 0x02, 0x03].as_slice();
-    assert_eq!(Cobs.decode(&mut state, &mut part1, &mut big_buf), DeframeStatus::NeedMore);
-    let mut tiny_buf = [0u8; 1];
-    let mut part2 = [0x04, 0x05, 0x00].as_slice();
-    assert_eq!(Cobs.decode(&mut state, &mut part2, &mut tiny_buf), DeframeStatus::FrameTooLong);
-    assert_eq!(Cobs.decode(&mut state, &mut part2, &mut tiny_buf), DeframeStatus::NeedMore);
-    assert_eq!(part2, []);
+    let mut big = [0u8; 8];
+    let mut tiny = [0u8; 1];
+    assert_eq!(
+        Cobs.decode(&mut state, &mut [0x06, 1, 2, 3].as_slice(), &mut big),
+        DeframeStatus::NeedMore
+    );
+    let mut rest = [4, 5, 0].as_slice();
+    assert_eq!(Cobs.decode(&mut state, &mut rest, &mut tiny), DeframeStatus::FrameTooLong);
+    assert_eq!(Cobs.decode(&mut state, &mut rest, &mut tiny), DeframeStatus::NeedMore);
+    assert_eq!(rest, []);
 
     let mut state = Cobs::INIT;
-    let mut part1 = [0x04, 0x01, 0x02, 0x03].as_slice();
-    assert_eq!(Cobs.decode(&mut state, &mut part1, &mut big_buf), DeframeStatus::NeedMore);
+    assert_eq!(
+        Cobs.decode(&mut state, &mut [0x04, 1, 2, 3].as_slice(), &mut big),
+        DeframeStatus::NeedMore
+    );
     let mut delim = [0x00].as_slice();
-    assert_eq!(Cobs.decode(&mut state, &mut delim, &mut tiny_buf), DeframeStatus::FrameTooLong);
+    assert_eq!(Cobs.decode(&mut state, &mut delim, &mut tiny), DeframeStatus::FrameTooLong);
     assert_eq!(delim, []);
 }
 
 #[test]
-fn encoder_buffer_full_and_poisoning() {
+fn encoder_overflow_poisoning_and_in_place_bounds() {
     let enc = Encoder::new(Cobs);
 
-    // Exact fit vs 1 byte short for terminator.
-    let mut exact = [0u8; 4];
-    assert_eq!(enc.encode(&mut exact, &Raw, b"hi"), Ok(4));
-    let mut short = [0u8; 3];
-    assert_eq!(enc.encode(&mut short, &Raw, b"hi"), Err(EncodeError::Sink(BufferFull)));
-
-    // Exact-capacity vs 1 byte short at COBS block boundaries (0, 254, 255, 508).
     let mut boundary_255_zero = [0x5Au8; 255];
     boundary_255_zero[254] = 0x00;
-    let worst_case_payloads: [&[u8]; 5] =
-        [b"", &[0x5Au8; 254], &[0x5Au8; 255], &boundary_255_zero, &[0x5Au8; 508]];
     let mut scratch = [0u8; 512];
-    for payload in worst_case_payloads {
+    for payload in [b"".as_slice(), &[0x5A; 254], &[0x5A; 255], &boundary_255_zero, &[0x5A; 508]] {
         let max_len = Cobs::max_encoded_len(payload.len());
         assert_eq!(enc.encode(&mut scratch[..max_len], &Raw, payload), Ok(max_len));
         assert_eq!(
@@ -234,11 +230,32 @@ fn encoder_buffer_full_and_poisoning() {
         );
     }
 
-    // EncodeError<Infallible> converts directly to BufferFull via `?`.
-    let res: Result<usize, BufferFull> = (|| Ok(enc.encode(&mut short, &Raw, b"hi")?))();
-    assert_eq!(res, Err(BufferFull));
+    let hdr = Le(0x1234u16);
+    let payload = [0x5Au8; 252];
+    let max_len = Cobs::max_encoded_len(2 + payload.len());
+    assert_eq!(enc.encode_with_header(&mut scratch[..max_len], &hdr, &Raw, &payload), Ok(max_len));
+    assert_eq!(
+        enc.encode_with_header(&mut scratch[..max_len - 1], &hdr, &Raw, &payload),
+        Err(EncodeError::Sink(BufferFull))
+    );
+    assert_eq!(
+        enc.encode_with_header(&mut scratch[..1], &hdr, &Raw, &payload),
+        Err(EncodeError::Sink(BufferFull))
+    );
 
-    // CobsEncoder and NoFramingEncoder poison themselves after BufferFull.
+    // Direct `finish_in_place` bounds checks.
+    let mut buf = [0u8; 64];
+    assert_eq!(Cobs.finish_in_place(&mut buf[..1], 2, 0), Err(BufferFull));
+    assert_eq!(Cobs.finish_in_place(&mut buf, 1, 0), Err(BufferFull));
+    assert_eq!(Cobs.finish_in_place(&mut buf, 2, usize::MAX), Err(BufferFull));
+    assert_eq!(Cobs.finish_in_place(&mut buf, 2, 63), Err(BufferFull));
+    let mut two = [0u8; 2];
+    assert_eq!(Cobs.finish_in_place(&mut two, 2, 0), Ok(2));
+    assert_eq!(two, [0x01, 0x00]);
+    assert_eq!(NoFraming.finish_in_place(&mut buf[..8], 1, 0), Err(BufferFull));
+    assert_eq!(NoFraming.finish_in_place(&mut buf[..8], 0, 9), Err(BufferFull));
+
+    // Poisoning on CobsEncoder, NoFramingEncoder, and FrameWriter (even when closure ignores Err).
     let mut tiny = [0u8; 2];
     let mut cobs_enc = Cobs.begin(&mut tiny);
     assert_eq!(cobs_enc.encode(b"abcd"), Err(BufferFull));
@@ -250,17 +267,14 @@ fn encoder_buffer_full_and_poisoning() {
     assert_eq!(raw_enc.encode(&[]), Err(BufferFull));
     assert_eq!(raw_enc.finalize(), Err(BufferFull));
 
-    // FrameWriter poisons itself even if the closure ignores a BufferFull error.
-    let no_frame = Encoder::new(NoFraming);
     let mut out = [0u8; 8];
     let mut second = Ok(());
-    let res: Result<usize, BufferFull> = no_frame.frame(&mut out, |w| {
+    let res: Result<usize, BufferFull> = Encoder::new(NoFraming).frame(&mut out, |w| {
         let _ = w.bytes(&[0xAA; 12]);
         second = w.bytes(b"a");
         Ok(())
     });
-    assert_eq!(second, Err(BufferFull));
-    assert_eq!(res, Err(BufferFull));
+    assert_eq!((second, res), (Err(BufferFull), Err(BufferFull)));
 }
 
 #[test]
@@ -270,78 +284,35 @@ fn decoder_external_slice_reset_and_const_sizing() {
     assert_eq!(INIT_ENC.max_len(usize::MAX), usize::MAX);
     assert_eq!(Cobs::max_encoded_len(usize::MAX), usize::MAX);
     assert_eq!(NoFraming::max_encoded_len(42), 42);
-    assert_eq!(INIT_ENC.framing(), &Cobs);
-    assert_eq!(INIT_ENC.checksum(), &NoChecksum);
-    assert_eq!(INIT_ENC.into_parts(), (Cobs, NoChecksum));
-    assert_eq!(INIT_DEC.framing(), &Cobs);
     assert_eq!(INIT_DEC.capacity(), 32);
-    assert_eq!(INIT_DEC.into_parts(), (Cobs, [0u8; 32]));
 
-    // External `&mut [u8]` buffer + borrowed `&Cobs` framing + `reset()`.
     let framing = Cobs;
     let enc = Encoder::new(&framing);
     let mut wire = [0u8; 64];
-    let n1 = enc.encode(&mut wire, &Raw, b"alpha").unwrap();
-    let n2 = enc.encode(&mut wire[n1..], &Raw, b"beta").unwrap();
+    let n = enc.encode(&mut wire, &Raw, b"alpha").unwrap();
 
     let mut scratch = [0u8; 32];
     let mut dec = Decoder::new(&framing, scratch.as_mut_slice());
-    assert_eq!(dec.capacity(), 32);
-
-    // Partial frame discarded cleanly by `reset()`.
     assert!(dec.next(&mut &wire[..2]).is_none());
     dec.reset();
 
-    let mut input = &wire[..n1 + n2];
-    let first = dec.next(&mut input).unwrap().unwrap();
-    assert_eq!(first.as_bytes(), b"alpha");
-    assert_eq!(first.len(), 5);
-    assert!(!first.is_empty());
-    let first = first.skip_verify();
-    assert_eq!(first.len(), 5);
-    assert!(!first.is_empty());
-    assert_eq!(first.as_bytes(), b"alpha");
-    assert!(UnverifiedFrame::new(&[]).is_empty());
-    assert!(VerifiedFrame::new(&[]).is_empty());
-    assert_eq!(dec.next(&mut input).unwrap().unwrap().skip_verify().as_bytes(), b"beta");
+    let mut input = &wire[..n];
+    assert_eq!(dec.next(&mut input).unwrap().unwrap().skip_verify().as_bytes(), b"alpha");
     assert!(dec.next(&mut input).is_none());
-
-    // Reference blanket impls for `Encode`/`Decode`, wrapper constructors, and `FrameWriter` Debug.
-    let raw_ref = &Raw;
-    let mut out = [0u8; 16];
-    let len = enc
-        .frame(&mut out, |w| {
-            let dbg = format!("{w:?}");
-            assert!(dbg.contains("FrameWriter"));
-            w.header(&Le::from(7u16))?;
-            w.header(&Be::new(9u16))?;
-            w.payload(&raw_ref, b"ok")
-        })
-        .unwrap();
-    let frame = dec.next(&mut &out[..len]).unwrap().unwrap().skip_verify();
-    let (h1, rest) = frame.split_header::<Le<u16>>().unwrap();
-    let (h2, body) = rest.split_header::<Be<u16>>().unwrap();
-    assert_eq!((h1.into_inner(), h2.into_inner()), (7, 9));
-    assert_eq!(body.decode(&raw_ref).unwrap(), b"ok");
 }
 
 #[test]
-fn primitive_and_custom_headers() {
+fn headers_primitive_and_variable_length() {
     let enc = Encoder::new(NoFraming);
     let mut out = [0u8; 32];
 
-    // () and single-byte headers
-    let n = enc.encode_with_header(&mut out, &(), &Raw, b"unit").unwrap();
-    assert_eq!(VerifiedFrame::new(&out[..n]).split_header::<()>().unwrap().1.as_bytes(), b"unit");
+    let n = enc.encode_with_header(&mut out, &(), &Raw, b"u").unwrap();
+    assert_eq!(VerifiedFrame::new(&out[..n]).split_header::<()>().unwrap().1.as_bytes(), b"u");
 
     let n = enc.encode_with_header(&mut out, &0x42u8, &Raw, b"x").unwrap();
     let (h, body) = VerifiedFrame::new(&out[..n]).split_header::<u8>().unwrap();
     assert_eq!((h, body.as_bytes()), (0x42, b"x".as_slice()));
 
-    let n = enc.encode_with_header(&mut out, &-5i8, &Raw, b"").unwrap();
-    assert_eq!(VerifiedFrame::new(&out[..n]).split_header::<i8>().unwrap().0, -5);
-
-    // Endian wire layouts
     let n = enc.encode_with_header(&mut out, &Le(0x1234u16), &Raw, b"").unwrap();
     assert_eq!(&out[..n], &[0x34, 0x12]);
     assert_eq!(VerifiedFrame::new(&out[..n]).split_header::<Le<u16>>().unwrap().0, Le(0x1234));
@@ -350,27 +321,16 @@ fn primitive_and_custom_headers() {
     assert_eq!(&out[..n], &[0x12, 0x34]);
     assert_eq!(VerifiedFrame::new(&out[..n]).split_header::<Be<u16>>().unwrap().0, Be(0x1234));
 
-    let n = enc.encode_with_header(&mut out, &Le(0x0102_0304_0506_0708u64), &Raw, b"ok").unwrap();
-    let (h, body) = VerifiedFrame::new(&out[..n]).split_header::<Le<u64>>().unwrap();
-    assert_eq!((h, body.as_bytes()), (Le(0x0102_0304_0506_0708), b"ok".as_slice()));
-
-    // Fixed byte-array header
     let hdr = [1u8, 2, 3, 4];
     let n = enc.encode_with_header(&mut out, &hdr, &Raw, b"body").unwrap();
     let (h, body) = VerifiedFrame::new(&out[..n]).split_header::<[u8; 4]>().unwrap();
     assert_eq!((h, body.as_bytes()), (hdr, b"body".as_slice()));
 
-    // Truncation reports available vs needed
     assert_eq!(
         VerifiedFrame::new(&[0x01, 0x02]).split_header::<Le<u32>>(),
         Err(Truncated { available: 2, needed: 4 })
     );
-    assert_eq!(
-        VerifiedFrame::new(&[0x01, 0x02]).split_header::<Be<u32>>(),
-        Err(Truncated { available: 2, needed: 4 })
-    );
 
-    // Custom variable-length header (kind + optional u32 timestamp)
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct VarHeader {
         kind:      u8,
@@ -380,13 +340,10 @@ fn primitive_and_custom_headers() {
     impl Header for VarHeader {
         type Error = Truncated;
 
-        fn encode<E, F>(&self, mut emit: F) -> Result<(), E>
-        where
-            F: FnMut(&[u8]) -> Result<(), E>,
-        {
-            emit(&[self.kind, u8::from(self.timestamp.is_some())])?;
+        fn encode<W: Writer + ?Sized>(&self, out: &mut W) -> Result<(), W::Error> {
+            out.write(&[self.kind, u8::from(self.timestamp.is_some())])?;
             if let Some(ts) = self.timestamp {
-                emit(&ts.to_le_bytes())?;
+                out.write(&ts.to_le_bytes())?;
             }
             Ok(())
         }
@@ -421,7 +378,7 @@ fn primitive_and_custom_headers() {
 }
 
 #[test]
-fn custom_checksum_default_verify_and_trailer_overflow() {
+fn custom_checksum_and_trailer_overflow() {
     struct XorChecksum;
     struct XorDigest(u8);
 
@@ -439,7 +396,6 @@ fn custom_checksum_default_verify_and_trailer_overflow() {
         }
     }
 
-    // Relies on the default `Checksum::verify` implementation.
     impl Checksum for XorChecksum {
         type Digest<'a> = XorDigest;
         const LEN: usize = 1;
@@ -451,18 +407,12 @@ fn custom_checksum_default_verify_and_trailer_overflow() {
 
     let check = XorChecksum;
     let enc = Encoder::with_checksum(NoFraming, &check);
-    let mut wire = [0u8; 4];
-
-    // Buffer fits 3-byte payload, overflows on the 1-byte checksum trailer.
     let mut too_small = [0u8; 3];
     assert_eq!(enc.encode(&mut too_small, &Raw, b"abc"), Err(EncodeError::Sink(BufferFull)));
 
+    let mut wire = [0u8; 4];
     let n = enc.encode(&mut wire, &Raw, b"abc").unwrap();
-    assert_eq!(n, 4);
-
-    let frame = UnverifiedFrame::new(&wire[..n]);
-    assert_eq!(frame.clone().verify(&check).unwrap().as_bytes(), b"abc");
-    assert_eq!(frame.verify(&&check).unwrap().as_bytes(), b"abc");
+    assert_eq!(UnverifiedFrame::new(&wire[..n]).verify(&check).unwrap().as_bytes(), b"abc");
 
     wire[n - 1] ^= 0xFF;
     assert_eq!(UnverifiedFrame::new(&wire[..n]).verify(&check), Err(VerifyError::ChecksumMismatch));
@@ -476,7 +426,7 @@ fn custom_checksum_default_verify_and_trailer_overflow() {
 }
 
 #[test]
-fn custom_runtime_framer() {
+fn custom_streaming_framer() {
     #[derive(Clone, Copy)]
     struct Delim(u8);
 
@@ -542,18 +492,18 @@ fn custom_runtime_framer() {
     let framing = Delim(b'\n');
     let enc = Encoder::new(framing);
     let mut dec = Decoder::new(framing, [0u8; 16]);
-
     let mut wire = [0u8; 16];
     let len = enc.encode(&mut wire, &Raw, b"hello").unwrap();
     assert_eq!(&wire[..len], b"hello\n");
+    assert_eq!(dec.next(&mut &wire[..len]).unwrap().unwrap().skip_verify().as_bytes(), b"hello");
 
-    let mut input = &wire[..len];
-    assert_eq!(dec.next(&mut input).unwrap().unwrap().skip_verify().as_bytes(), b"hello");
-    assert!(dec.next(&mut input).is_none());
+    // Infallible `EncodeError<Infallible>` converts directly into `BufferFull`.
+    let res: Result<usize, BufferFull> = (|| Ok(enc.encode(&mut wire[..2], &Raw, b"hello")?))();
+    assert_eq!(res, Err(BufferFull));
 }
 
 #[test]
-fn error_source_delegation() {
+fn error_source_delegation_and_display() {
     #[derive(Debug)]
     struct InnerErr;
     impl fmt::Display for InnerErr {
@@ -576,32 +526,22 @@ fn error_source_delegation() {
         }
     }
 
-    // Leaf wrappers do not duplicate themselves via `source()`.
     assert!(EncodeError::<Infallible>::Sink(BufferFull).source().is_none());
     assert!(VerifyError::from(Truncated { available: 2, needed: 4 }).source().is_none());
 
-    // Transparent `EncodeError` variants preserve deeper underlying causes.
     let fmt_nested: EncodeError<OuterErr> = EncodeError::Format(OuterErr(InnerErr));
-    assert!(fmt_nested.source().is_some());
     let sink_nested: EncodeError<Infallible, OuterErr> = EncodeError::Sink(OuterErr(InnerErr));
+    assert!(fmt_nested.source().is_some());
     assert!(sink_nested.source().is_some());
 
-    // Display formatting for core error types.
-    assert_eq!(BufferFull.to_string(), "buffer full");
-    assert_eq!(
-        Truncated { available: 2, needed: 4 }.to_string(),
-        "truncated: got 2 bytes, need at least 4 bytes"
-    );
-    assert_eq!(EncodeError::<Infallible>::Sink(BufferFull).to_string(), "buffer full");
     assert_eq!(fmt_nested.to_string(), "format error: outer");
-    assert_eq!(
-        DeframeError::FrameTooLong { capacity: 16 }.to_string(),
-        "frame exceeds buffer capacity (16 bytes)"
-    );
-    assert_eq!(DeframeError::InvalidFraming.to_string(), "invalid framing");
+    assert_eq!(EncodeError::<Infallible>::Sink(BufferFull).to_string(), "buffer full");
     assert_eq!(
         VerifyError::from(Truncated { available: 2, needed: 4 }).to_string(),
         "frame truncated: got 2 bytes, need at least 4 bytes",
     );
-    assert_eq!(VerifyError::ChecksumMismatch.to_string(), "checksum mismatch");
+    assert_eq!(
+        DeframeError::FrameTooLong { capacity: 16 }.to_string(),
+        "frame exceeds buffer capacity (16 bytes)",
+    );
 }

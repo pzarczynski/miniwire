@@ -2,6 +2,7 @@ use ::zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
 use super::Header;
 use crate::error::{Truncated, ZerocopyError};
+use crate::format::Writer;
 
 crate::transparent_wrapper! {
     /// Typed wire [`Header`] wrapper backed by [`zerocopy`].
@@ -19,11 +20,8 @@ where
     type Error = ZerocopyError;
 
     #[inline]
-    fn encode<E, F>(&self, mut emit: F) -> Result<(), E>
-    where
-        F: FnMut(&[u8]) -> Result<(), E>,
-    {
-        emit(self.0.as_bytes())
+    fn encode<W: Writer + ?Sized>(&self, out: &mut W) -> Result<(), W::Error> {
+        out.write(self.0.as_bytes())
     }
 
     #[inline]

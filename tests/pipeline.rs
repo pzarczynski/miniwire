@@ -44,7 +44,6 @@ fn chunked_multi_frame_and_reply_while_borrowed() {
     }
     assert_eq!(received, msgs);
 
-    // Can encode a reply with `&enc` while still holding a zero-copy borrow from `dec`.
     let borrowed = BorrowedMsg { tag: "sensor-a", payload: b"\x00\x01\x02" };
     let mut wire = [0u8; 64];
     let len = enc.encode(&mut wire, &Postcard, &borrowed).unwrap();
@@ -73,8 +72,6 @@ fn header_routing_skip_and_relay_across_transports() {
     let msg = Telemetry { id: 33, temp: -77, flags: 0x0F };
     let mut stream = [0u8; 128];
     let mut off = 0;
-
-    // Frame 1 (kind=1): valid telemetry; Frame 2 (kind=2): non-Postcard bytes that must be skipped.
     off += rx_enc.encode_with_header(&mut stream[off..], &[1u8, 1], &Postcard, &msg).unwrap();
     off += rx_enc.encode_with_header(&mut stream[off..], &[2u8, 1], &Raw, &[0xFF; 3]).unwrap();
 
@@ -91,7 +88,6 @@ fn header_routing_skip_and_relay_across_transports() {
             continue;
         }
         let next_hdr = [kind, hop + 1];
-        // Relay without deserializing payload: drop CRC32, and convert to unframed CRC16 datagram.
         cobs_len = tx_no_crc.encode_with_header(&mut relayed_cobs, &next_hdr, &Raw, &body).unwrap();
         datagram_len =
             tx_datagram.encode_with_header(&mut relayed_datagram, &next_hdr, &Raw, &body).unwrap();
@@ -165,7 +161,6 @@ fn frame_writer_nested_headers_and_mixed_payloads() {
     let (inner, body) = rest.split_header::<Le<u16>>().unwrap();
     assert_eq!((outer, inner), (0xAA, Le(2)));
     assert_eq!(body.as_bytes(), b"raw-blob");
-
     assert!(dec.next(&mut input).is_none());
 }
 
@@ -189,7 +184,6 @@ fn zerocopy_crc_and_postcard_pipeline() {
 
     let hdr = Zerocopy::new(WireHdr { kind: 1, flags: 0x80, seq: U16::new(512) });
     let msg = Telemetry { id: 12, temp: 34, flags: 56 };
-
     let len = enc.encode_with_header(&mut out, &hdr, &Postcard, &msg).unwrap();
     let (decoded_hdr, body) = dec
         .next(&mut &out[..len])
@@ -199,6 +193,5 @@ fn zerocopy_crc_and_postcard_pipeline() {
         .unwrap()
         .split_header::<Zerocopy<WireHdr>>()
         .unwrap();
-    assert_eq!(decoded_hdr, hdr);
-    assert_eq!(body.decode::<Telemetry, _>(&Postcard).unwrap(), msg);
+    assert_eq!((decoded_hdr, body.decode::<Telemetry, _>(&Postcard).unwrap()), (hdr, msg));
 }

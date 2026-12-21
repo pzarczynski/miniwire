@@ -4,26 +4,59 @@ use core::convert::Infallible;
 
 use crate::error::EncodeError;
 
-/// Streaming payload serializer.
+/// Output sink for [`Encode::encode`] and [`Header::encode`](crate::header::Header::encode).
+///
+/// Streaming sinks only need [`write`](Self::write). Slice-backed sinks can also override
+/// [`spare`](Self::spare) and [`advance`](Self::advance) so codecs like `Postcard` write straight
+/// into the buffer.
+pub trait Writer {
+    /// Sink error type.
+    type Error;
+
+    /// Appends `bytes`.
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
+
+    /// Full remaining writable slice, if backed by a contiguous buffer.
+    ///
+    /// Return `Some(_)` only for the entire remaining capacity (not a partial chunk) and only if
+    /// [`advance`](Self::advance) is also overridden.
+    #[inline]
+    fn spare(&mut self) -> Option<&mut [u8]> {
+        None
+    }
+
+    /// Commits `len` bytes written into the slice from [`spare`](Self::spare).
+    ///
+    /// Must poison the writer and return `Err` when `len` exceeds that slice's length.
+    #[inline]
+    fn advance(&mut self, _len: usize) -> Result<(), Self::Error> {
+        unimplemented!("Writer::advance called without overriding Writer::spare")
+    }
+}
+
+/// Payload serializer writing to a [`Writer`].
 pub trait Encode<T: ?Sized> {
     /// Serialization error type (kept distinct from sink errors).
     type Error;
 
-    /// Serializes `value` by passing byte chunks to `emit`.
-    fn encode<E, F>(&self, value: &T, emit: F) -> Result<(), EncodeError<Self::Error, E>>
-    where
-        F: FnMut(&[u8]) -> Result<(), E>;
+    /// Serializes `value` into `out`.
+    fn encode<W: Writer + ?Sized>(
+        &self,
+        value: &T,
+        out: &mut W,
+    ) -> Result<(), EncodeError<Self::Error, W::Error>>;
 }
 
 impl<S: Encode<T> + ?Sized, T: ?Sized> Encode<T> for &S {
     type Error = S::Error;
 
     #[inline]
-    fn encode<E, F>(&self, value: &T, emit: F) -> Result<(), EncodeError<Self::Error, E>>
-    where
-        F: FnMut(&[u8]) -> Result<(), E>,
-    {
-        (**self).encode(value, emit)
+    fn encode<W: Writer + ?Sized>(
+        &self,
+        value: &T,
+        out: &mut W,
+    ) -> Result<(), EncodeError<Self::Error, W::Error>> {
+        (**self).encode(value, out)
     }
 }
 
@@ -53,11 +86,12 @@ impl<T: AsRef<[u8]> + ?Sized> Encode<T> for Raw {
     type Error = Infallible;
 
     #[inline]
-    fn encode<E, F>(&self, value: &T, mut emit: F) -> Result<(), EncodeError<Infallible, E>>
-    where
-        F: FnMut(&[u8]) -> Result<(), E>,
-    {
-        emit(value.as_ref()).map_err(EncodeError::Sink)
+    fn encode<W: Writer + ?Sized>(
+        &self,
+        value: &T,
+        out: &mut W,
+    ) -> Result<(), EncodeError<Infallible, W::Error>> {
+        out.write(value.as_ref()).map_err(EncodeError::Sink)
     }
 }
 
