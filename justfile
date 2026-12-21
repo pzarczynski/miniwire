@@ -24,6 +24,7 @@ test-matrix *args:
 
 examples:
     cargo run --example basic
+    cargo run --example custom_stages
     cargo run --example telemetry --features crc,postcard
     cargo run --example routing_and_relay --all-features
 

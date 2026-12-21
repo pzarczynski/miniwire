@@ -71,6 +71,9 @@ required-features = ["crc", "postcard"]
 name = "basic"
 
 [[example]]
+name = "custom_stages"
+
+[[example]]
 name = "telemetry"
 required-features = ["crc", "postcard"]
 
