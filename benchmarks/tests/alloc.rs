@@ -77,8 +77,8 @@ fn zero_alloc_roundtrip_all_features() {
     });
 
     assert_zero_allocs("large msg TX+RX (Cobs + CRC32 + Le<u16> + Postcard)", || {
-        let len = tx::miniwire(42, &LARGE_MSG, &mut tx);
-        rx::miniwire_with(&tx[..len], &mut rx, |ch, body| {
+        let wire = tx::miniwire(42, &LARGE_MSG, &mut tx);
+        rx::miniwire_with(wire, &mut rx, |ch, body| {
             let msg: LargeMsg<'_> = body.decode(&Postcard).expect("payload");
             assert_eq!(ch, 42);
             assert_eq!(msg, LARGE_MSG);
@@ -93,28 +93,29 @@ fn tx_baselines_match_miniwire_wire_bytes() {
     let mut fused = [0u8; TX_BUF_LEN];
     let mut scratch = [0u8; RX_BUF_LEN];
 
-    let mw_len = tx::miniwire(1, &SMALL_MSG, &mut mw);
+    let mw_wire = tx::miniwire(1, &SMALL_MSG, &mut mw);
     let naive_len = tx::two_pass(1, &SMALL_MSG, &mut scratch, &mut naive);
     let fused_len = tx::opt_fused(1, &SMALL_MSG, &mut fused);
-    assert_eq!(&mw[..mw_len], &naive[..naive_len]);
-    assert_eq!(&mw[..mw_len], &fused[..fused_len]);
+    assert_eq!(mw_wire, &naive[..naive_len]);
+    assert_eq!(mw_wire, &fused[..fused_len]);
 
-    let mw_len = tx::miniwire(1, &LARGE_MSG, &mut mw);
+    let mw_wire = tx::miniwire(1, &LARGE_MSG, &mut mw);
     let naive_len = tx::two_pass(1, &LARGE_MSG, &mut scratch, &mut naive);
     let fused_len = tx::opt_fused(1, &LARGE_MSG, &mut fused);
-    assert_eq!(&mw[..mw_len], &naive[..naive_len]);
-    assert_eq!(&mw[..mw_len], &fused[..fused_len]);
+    assert_eq!(mw_wire, &naive[..naive_len]);
+    assert_eq!(mw_wire, &fused[..fused_len]);
 
     let mut mw_bytes = [0u8; TX_BUF_LEN];
-    let bytes_len = tx::miniwire(1, &LARGE_BYTES_MSG, &mut mw_bytes);
+    let bytes_wire = tx::miniwire(1, &LARGE_BYTES_MSG, &mut mw_bytes);
     let bytes_fused_len = tx::opt_fused(1, &LARGE_BYTES_MSG, &mut fused);
-    assert_eq!(&mw_bytes[..bytes_len], &mw[..mw_len]);
-    assert_eq!(&mw_bytes[..bytes_len], &fused[..bytes_fused_len]);
+    assert_eq!(bytes_wire, mw_wire);
+    assert_eq!(bytes_wire, &fused[..bytes_fused_len]);
 
-    let t16_len = tx::miniwire_t16(1, &LARGE_MSG, &mut mw_bytes);
+    let mut mw_t16 = [0u8; TX_BUF_LEN];
+    let t16_wire = tx::miniwire_t16(1, &LARGE_MSG, &mut mw_t16);
     let t16_naive_len = tx::two_pass_t16(1, &LARGE_MSG, &mut scratch, &mut naive);
     let t16_opt_len = tx::opt_two_pass_t16(1, &LARGE_MSG, &mut scratch, &mut fused);
-    assert_eq!(&mw_bytes[..t16_len], &mw[..mw_len]);
-    assert_eq!(&mw_bytes[..t16_len], &naive[..t16_naive_len]);
-    assert_eq!(&mw_bytes[..t16_len], &fused[..t16_opt_len]);
+    assert_eq!(t16_wire, mw_wire);
+    assert_eq!(t16_wire, &naive[..t16_naive_len]);
+    assert_eq!(t16_wire, &fused[..t16_opt_len]);
 }

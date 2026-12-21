@@ -31,7 +31,7 @@ fn chunked_multi_frame_and_reply_while_borrowed() {
     let mut stream = [0u8; 128];
     let mut off = 0;
     for m in &msgs {
-        off += enc.encode(&mut stream[off..], &Postcard, m).unwrap();
+        off += enc.frame(&mut stream[off..], |w| w.payload(&Postcard, m)).unwrap();
     }
 
     let mut received = Vec::new();
@@ -46,20 +46,14 @@ fn chunked_multi_frame_and_reply_while_borrowed() {
 
     let borrowed = BorrowedMsg { tag: "sensor-a", payload: b"\x00\x01\x02" };
     let mut wire = [0u8; 64];
-    let len = enc.encode(&mut wire, &Postcard, &borrowed).unwrap();
-    let decoded: BorrowedMsg<'_> = dec
-        .next(&mut &wire[..len])
-        .unwrap()
-        .unwrap()
-        .verify(&CRC32)
-        .unwrap()
-        .decode(&Postcard)
-        .unwrap();
+    let wire = enc.encode(&mut wire, &Postcard, &borrowed).unwrap();
+    let decoded: BorrowedMsg<'_> =
+        dec.next(&mut &*wire).unwrap().unwrap().verify(&CRC32).unwrap().decode(&Postcard).unwrap();
     assert_eq!(decoded, borrowed);
 
     let mut reply = [0u8; 64];
-    let reply_len = enc.encode(&mut reply, &Postcard, &decoded).unwrap();
-    assert_eq!(&reply[..reply_len], &wire[..len]);
+    let reply_wire = enc.encode(&mut reply, &Postcard, &decoded).unwrap();
+    assert_eq!(reply_wire, wire);
 }
 
 #[test]
@@ -72,14 +66,24 @@ fn header_routing_skip_and_relay_across_transports() {
     let msg = Telemetry { id: 33, temp: -77, flags: 0x0F };
     let mut stream = [0u8; 128];
     let mut off = 0;
-    off += rx_enc.encode_with_header(&mut stream[off..], &[1u8, 1], &Postcard, &msg).unwrap();
-    off += rx_enc.encode_with_header(&mut stream[off..], &[2u8, 1], &Raw, &[0xFF; 3]).unwrap();
+    off += rx_enc
+        .frame(&mut stream[off..], |w| {
+            w.header(&[1u8, 1])?;
+            w.payload(&Postcard, &msg)
+        })
+        .unwrap();
+    off += rx_enc
+        .frame(&mut stream[off..], |w| {
+            w.header(&[2u8, 1])?;
+            w.bytes(&[0xFF; 3])
+        })
+        .unwrap();
 
     let mut input = &stream[..off];
     let mut relayed_cobs = [0u8; 64];
     let mut relayed_datagram = [0u8; 64];
-    let mut cobs_len = 0;
-    let mut datagram_len = 0;
+    let mut cobs_wire: &[u8] = &[];
+    let mut datagram_wire: &[u8] = &[];
 
     while let Some(res) = rx_dec.next(&mut input) {
         let ([kind, hop], body) =
@@ -88,14 +92,15 @@ fn header_routing_skip_and_relay_across_transports() {
             continue;
         }
         let next_hdr = [kind, hop + 1];
-        cobs_len = tx_no_crc.encode_with_header(&mut relayed_cobs, &next_hdr, &Raw, &body).unwrap();
-        datagram_len =
+        cobs_wire =
+            tx_no_crc.encode_with_header(&mut relayed_cobs, &next_hdr, &Raw, &body).unwrap();
+        datagram_wire =
             tx_datagram.encode_with_header(&mut relayed_datagram, &next_hdr, &Raw, &body).unwrap();
     }
 
     let mut dec2 = Decoder::new(Cobs, [0u8; 64]);
     let (hdr2, body2) = dec2
-        .next(&mut &relayed_cobs[..cobs_len])
+        .next(&mut cobs_wire)
         .unwrap()
         .unwrap()
         .skip_verify()
@@ -104,7 +109,7 @@ fn header_routing_skip_and_relay_across_transports() {
     assert_eq!(hdr2, [1, 2]);
     assert_eq!(body2.decode::<Telemetry, _>(&Postcard).unwrap(), msg);
 
-    let (hdr3, body3) = UnverifiedFrame::new(&relayed_datagram[..datagram_len])
+    let (hdr3, body3) = UnverifiedFrame::new(datagram_wire)
         .verify(&CRC16)
         .unwrap()
         .split_header::<[u8; 2]>()
@@ -184,9 +189,9 @@ fn zerocopy_crc_and_postcard_pipeline() {
 
     let hdr = Zerocopy::new(WireHdr { kind: 1, flags: 0x80, seq: U16::new(512) });
     let msg = Telemetry { id: 12, temp: 34, flags: 56 };
-    let len = enc.encode_with_header(&mut out, &hdr, &Postcard, &msg).unwrap();
+    let wire = enc.encode_with_header(&mut out, &hdr, &Postcard, &msg).unwrap();
     let (decoded_hdr, body) = dec
-        .next(&mut &out[..len])
+        .next(&mut &*wire)
         .unwrap()
         .unwrap()
         .verify(&CRC32)

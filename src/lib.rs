@@ -17,10 +17,10 @@
 //!
 //! let encoder = Encoder::new(Cobs);
 //! let mut tx = [0u8; TX_BUF];
-//! let len = encoder.encode_with_header(&mut tx, &Le(1u16), &Raw, b"hello\x00world").unwrap();
+//! let wire = encoder.encode_with_header(&mut tx, &Le(1u16), &Raw, b"hello\x00world").unwrap();
 //!
 //! let mut decoder = Decoder::new(Cobs, [0u8; MAX_BODY]);
-//! for mut chunk in tx[..len].chunks(4) {
+//! for mut chunk in wire.chunks(4) {
 //!     while let Some(res) = decoder.next(&mut chunk) {
 //!         let frame = res.unwrap().skip_verify();
 //!         let (channel, body) = frame.split_header::<Le<u16>>().unwrap();

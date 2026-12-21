@@ -1,21 +1,28 @@
+use core::ops::Range;
+
 use super::{DeframeStatus, Deframer, FrameEncoder, Framer};
 use crate::error::BufferFull;
+
+const WORD: usize = core::mem::size_of::<usize>();
+const SWAR_LO: usize = usize::from_ne_bytes([0x01; WORD]);
+const SWAR_HI: usize = usize::from_ne_bytes([0x80; WORD]);
+
+/// Returns non-zero if any byte in `word` is `0x00` (SWAR).
+#[inline]
+const fn swar_zero(word: usize) -> usize {
+    word.wrapping_sub(SWAR_LO) & !word & SWAR_HI
+}
 
 /// Finds the first `0x00` byte via safe word-at-a-time SWAR.
 #[inline]
 fn find_zero(bytes: &[u8]) -> Option<usize> {
-    const WORD: usize = core::mem::size_of::<usize>();
-    const LO: usize = usize::from_ne_bytes([0x01; WORD]);
-    const HI: usize = usize::from_ne_bytes([0x80; WORD]);
-
     let (chunks, tail) = bytes.as_chunks::<WORD>();
     let mut offset = 0;
     for chunk in chunks {
-        let word = usize::from_ne_bytes(*chunk);
-        let has_zero = word.wrapping_sub(LO) & !word & HI;
+        let has_zero = swar_zero(usize::from_ne_bytes(*chunk));
         if has_zero != 0 {
-            // Prior bytes are all non-zero, so `wrapping_sub(LO)` borrows at most into the first
-            // zero byte itself.
+            // Prior bytes are all non-zero, so `wrapping_sub(SWAR_LO)` borrows at most into the
+            // first zero byte itself.
             #[cfg(target_endian = "little")]
             return Some(offset + (has_zero.trailing_zeros() as usize >> 3));
             #[cfg(not(target_endian = "little"))]
@@ -26,10 +33,10 @@ fn find_zero(bytes: &[u8]) -> Option<usize> {
     tail.iter().position(|&b| b == 0x00).map(|i| offset + i)
 }
 
-/// Reserves worst-case COBS overhead so writes never catch up to unread bytes in place.
+/// Reserves worst-case leading code-byte headroom for zero-shift in-place COBS.
 #[inline]
 const fn min_in_place_head(out_len: usize) -> usize {
-    if out_len < 2 { 2 } else { (out_len - 1).div_ceil(255) + 1 }
+    if out_len < 2 { 2 } else { (out_len - 1).div_ceil(255) }
 }
 
 /// `0x00`-delimited COBS framing.
@@ -136,6 +143,7 @@ impl FrameEncoder for CobsEncoder<'_> {
 
 impl Framer for Cobs {
     type Encoder<'a> = CobsEncoder<'a>;
+    const IN_PLACE_TAIL: usize = 1;
 
     #[inline]
     fn max_encoded_len(&self, raw_len: usize) -> usize {
@@ -158,30 +166,38 @@ impl Framer for Cobs {
         out: &mut [u8],
         head: usize,
         raw_len: usize,
-    ) -> Result<usize, BufferFull> {
-        // Intentionally mirrors `CobsEncoder::encode` using `copy_within` for overlapping ranges.
+    ) -> Result<Range<usize>, BufferFull> {
+        // Zero-shift minimal COBS: leaves non-zero bytes in place and overwrites `0x00` bytes
+        // with code bytes. Only shifts the prefix left by 1 byte on rare >= 255-byte zero-free
+        // runs (avoiding `memmove`).
         let min_head = min_in_place_head(out.len());
         let end = head.checked_add(raw_len).ok_or(BufferFull)?;
-        if head < min_head || end > out.len() {
+        if head < min_head || end >= out.len() {
             return Err(BufferFull);
         }
 
+        let mut start = head - 1;
+        let mut code_idx = start;
         let mut read = head;
-        let mut code_idx = 0usize;
-        let mut write_idx = 1usize;
         let mut code = 1u8;
 
         while read < end {
             if code == 0xFF {
-                code_idx = write_idx;
-                write_idx += 1;
+                if start == 0 {
+                    return Err(BufferFull);
+                }
+                for i in start..read {
+                    out[i - 1] = out[i];
+                }
+                out[code_idx - 1] = 0xFF;
+                start -= 1;
+                code_idx = read - 1;
                 code = 1;
             }
 
             if out[read] == 0x00 {
                 out[code_idx] = code;
-                code_idx = write_idx;
-                write_idx += 1;
+                code_idx = read;
                 code = 1;
                 read += 1;
                 continue;
@@ -189,9 +205,6 @@ impl Framer for Cobs {
 
             let max_run = usize::from(0xFF - code).min(end - read);
             let run = find_zero(&out[read..read + max_run]).unwrap_or(max_run);
-            out.copy_within(read..read + run, write_idx);
-            write_idx += run;
-            read += run;
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "run <= max_run <= 0xFF - code <= 254"
@@ -199,17 +212,12 @@ impl Framer for Cobs {
             {
                 code += run as u8;
             }
-
-            if code == 0xFF {
-                out[code_idx] = 0xFF;
-            }
+            read += run;
         }
 
-        if code != 0xFF {
-            out[code_idx] = code;
-        }
-        out[write_idx] = 0x00;
-        Ok(write_idx + 1)
+        out[code_idx] = code;
+        out[end] = 0x00;
+        Ok(start..end + 1)
     }
 }
 

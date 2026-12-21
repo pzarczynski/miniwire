@@ -45,7 +45,10 @@ fn main() {
 
     let tel_hdr = Zerocopy::new(WireHeader { kind: Kind::Telemetry, hop: 0, seq: U16::new(42) });
     off += serial_tx
-        .encode_with_header(&mut stream[off..], &tel_hdr, &Postcard, &telemetry)
+        .frame(&mut stream[off..], |w| {
+            w.header(&tel_hdr)?;
+            w.payload(&Postcard, &telemetry)
+        })
         .expect("telemetry fits");
 
     let dbg_hdr = Zerocopy::new(WireHeader { kind: Kind::DebugLog, hop: 0, seq: U16::new(43) });
@@ -77,11 +80,11 @@ fn main() {
         let mut forwarded_hdr = hdr.into_inner();
         forwarded_hdr.hop += 1;
 
-        let d_len = radio_tx
+        let wire = radio_tx
             .encode_with_header(&mut datagram, &Zerocopy::new(forwarded_hdr), &Raw, &body)
             .expect("datagram fits");
 
-        let (rx_hdr, rx_body) = UnverifiedFrame::new(&datagram[..d_len])
+        let (rx_hdr, rx_body) = UnverifiedFrame::new(wire)
             .verify(&CRC16)
             .expect("valid CRC-16")
             .split_header::<Zerocopy<WireHeader>>()

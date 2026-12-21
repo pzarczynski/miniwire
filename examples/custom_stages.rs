@@ -62,14 +62,15 @@ impl Decode<'_, u32> for BeU32 {
 
 fn main() {
     let mut tx = [0u8; Cobs::max_encoded_len(4 + Xor8::LEN)];
-    let len = Encoder::with_checksum(Cobs, Xor8)
+    let wire = Encoder::with_checksum(Cobs, Xor8)
         .encode(&mut tx, &BeU32, &0xDEAD_BEEFu32)
         .expect("tx fits");
+    let len = wire.len();
 
     let mut dec = Decoder::new(Cobs, [0u8; 4 + Xor8::LEN]);
-    let mut wire = &tx[..len];
+    let mut input: &[u8] = wire;
     let frame = dec
-        .next(&mut wire)
+        .next(&mut input)
         .expect("complete frame")
         .expect("valid cobs")
         .verify(&Xor8)

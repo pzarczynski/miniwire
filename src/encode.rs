@@ -2,7 +2,7 @@ use core::fmt;
 
 use crate::checksum::{Checksum, ChecksumDigest, NoChecksum};
 use crate::error::{BufferFull, EncodeError};
-use crate::format::{Encode, Writer};
+use crate::format::{Encode, SliceWriter, Writer};
 use crate::framing::{FrameEncoder, Framer};
 use crate::header::Header;
 
@@ -75,63 +75,14 @@ impl<'a, F: Framer + 'a, C: Checksum + 'a> Writer for FrameWriter<'a, F, C> {
     }
 }
 
-struct InPlaceWriter<'a> {
-    buf:    &'a mut [u8],
-    pos:    usize,
-    failed: bool,
-}
-
-impl Writer for InPlaceWriter<'_> {
-    type Error = BufferFull;
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) -> Result<(), BufferFull> {
-        if self.failed {
-            return Err(BufferFull);
-        }
-        let Some(end) = self.pos.checked_add(bytes.len()) else {
-            self.failed = true;
-            return Err(BufferFull);
-        };
-        let Some(dst) = self.buf.get_mut(self.pos..end) else {
-            self.failed = true;
-            return Err(BufferFull);
-        };
-        dst.copy_from_slice(bytes);
-        self.pos = end;
-        Ok(())
-    }
-
-    #[inline]
-    fn spare(&mut self) -> Option<&mut [u8]> {
-        if self.failed {
-            return None;
-        }
-        self.buf.get_mut(self.pos..)
-    }
-
-    #[inline]
-    fn advance(&mut self, len: usize) -> Result<(), BufferFull> {
-        if self.failed {
-            return Err(BufferFull);
-        }
-        let Some(end) = self.pos.checked_add(len).filter(|&e| e <= self.buf.len()) else {
-            self.failed = true;
-            return Err(BufferFull);
-        };
-        self.pos = end;
-        Ok(())
-    }
-}
-
 #[inline]
-fn finalize_in_place<F: Framer, C: Checksum>(
+fn finalize_in_place<'a, F: Framer, C: Checksum>(
     framing: &F,
     checksum: &C,
-    out: &mut [u8],
+    out: &'a mut [u8],
     head: usize,
     body_len: usize,
-) -> Result<usize, BufferFull> {
+) -> Result<&'a mut [u8], BufferFull> {
     let body_end = head.checked_add(body_len).ok_or(BufferFull)?;
     let total_len = if C::LEN > 0 {
         let trailer_end = body_end.checked_add(C::LEN).ok_or(BufferFull)?;
@@ -144,7 +95,8 @@ fn finalize_in_place<F: Framer, C: Checksum>(
     } else {
         body_len
     };
-    framing.finish_in_place(out, head, total_len)
+    let range = framing.finish_in_place(out, head, total_len)?;
+    out.get_mut(range).ok_or(BufferFull)
 }
 
 /// Stateless TX pipeline combining a [`Framer`] and a [`Checksum`].
@@ -243,53 +195,55 @@ impl<F: Framer, C: Checksum> Encoder<F, C> {
         Ok(writer.encoder.finalize()?)
     }
 
-    /// Encodes a single payload into `out` (see [`encode_with_header`](Self::encode_with_header)
-    /// for buffer sizing).
+    /// Encodes a single payload into `out`, returning the wire frame slice (see
+    /// [`encode_with_header`](Self::encode_with_header) for buffer sizing and layout).
     #[inline]
-    pub fn encode<S, T: ?Sized>(
+    pub fn encode<'a, S, T: ?Sized>(
         &self,
-        out: &mut [u8],
+        out: &'a mut [u8],
         format: &S,
         value: &T,
-    ) -> Result<usize, EncodeError<S::Error>>
+    ) -> Result<&'a mut [u8], EncodeError<S::Error>>
     where
         S: Encode<T>,
     {
         self.encode_with_header(out, &(), format, value)
     }
 
-    /// Encodes `header` followed by `value` into `out`.
+    /// Encodes `header` followed by `value` into `out`, returning the wire frame slice.
     ///
     /// Uses [`Framer::in_place_head`] when available so slice-capable formats avoid scratch
-    /// buffers and checksum/framing run in bulk. In-place framing reserves worst-case headroom, so
-    /// size `out` with [`max_len`](Self::max_len) (or use [`frame`](Self::frame) for tightly-sized
-    /// buffers). On error, `out` may contain partial bytes.
+    /// buffers and checksum/framing run in bulk. The returned slice may begin after `out[0]` to
+    /// avoid shifting bytes; use [`frame`](Self::frame) for tightly-sized buffers or packing
+    /// multiple frames sequentially from index `0`. Size `out` with [`max_len`](Self::max_len). On
+    /// error, `out` may contain partial bytes.
     #[inline]
-    pub fn encode_with_header<H: Header, S, T: ?Sized>(
+    pub fn encode_with_header<'a, H: Header, S, T: ?Sized>(
         &self,
-        out: &mut [u8],
+        out: &'a mut [u8],
         header: &H,
         format: &S,
         value: &T,
-    ) -> Result<usize, EncodeError<S::Error>>
+    ) -> Result<&'a mut [u8], EncodeError<S::Error>>
     where
         S: Encode<T>,
     {
         if let Some(head) = self.framing.in_place_head(out.len()) {
-            let limit = out.len().checked_sub(C::LEN).ok_or(BufferFull)?;
+            let reserve = C::LEN.checked_add(F::IN_PLACE_TAIL).ok_or(BufferFull)?;
+            let limit = out.len().checked_sub(reserve).ok_or(BufferFull)?;
             let body_buf = out.get_mut(head..limit).ok_or(BufferFull)?;
-            let mut writer = InPlaceWriter { buf: body_buf, pos: 0, failed: false };
+            let mut writer = SliceWriter::new(body_buf);
             header.encode(&mut writer)?;
-            format.encode(value, &mut writer)?;
-            if writer.failed {
-                return Err(EncodeError::Sink(BufferFull));
-            }
-            let body_len = writer.pos;
+            let header_len = writer.finish()?;
+            let payload_buf = body_buf.get_mut(header_len..).ok_or(BufferFull)?;
+            let payload_len = format.encode_to_slice(value, payload_buf)?;
+            let body_len = header_len.checked_add(payload_len).ok_or(BufferFull)?;
             return Ok(finalize_in_place(&self.framing, &self.checksum, out, head, body_len)?);
         }
-        self.frame(out, |w| {
+        let len = self.frame(out, |w| {
             w.header(header)?;
             w.payload(format, value)
-        })
+        })?;
+        out.get_mut(..len).ok_or(EncodeError::Sink(BufferFull))
     }
 }

@@ -1,12 +1,12 @@
 use ::postcard::ser_flavors::Flavor;
 
 use super::{Decode, Encode, Writer};
-use crate::error::{EncodeError, PostcardError};
+use crate::error::{BufferFull, EncodeError, PostcardError};
 
 /// `serde` payload codec backed by [`postcard`]; rejects trailing bytes on decode.
 ///
-/// Uses [`postcard::to_slice`] directly when [`Writer::spare`] is available, and falls back to a
-/// 32 B stack buffer otherwise.
+/// Writes directly via [`postcard::to_slice`] in [`Encode::encode_to_slice`], and falls back to a
+/// 32 B stack buffer in streaming [`Encode::encode`] calls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Postcard;
 
@@ -100,21 +100,6 @@ impl<T: ::serde::Serialize + ?Sized> Encode<T> for Postcard {
         value: &T,
         out: &mut W,
     ) -> Result<(), EncodeError<Self::Error, W::Error>> {
-        if let Some(buf) = out.spare() {
-            return match ::postcard::to_slice(value, buf) {
-                Ok(written) => {
-                    let len = written.len();
-                    out.advance(len).map_err(EncodeError::Sink)
-                }
-                Err(::postcard::Error::SerializeBufferFull) => {
-                    // Let `advance` poison the writer and produce its concrete `W::Error`.
-                    let overflow = buf.len().saturating_add(1);
-                    Err(EncodeError::Sink(out.advance(overflow).unwrap_err()))
-                }
-                Err(err) => Err(EncodeError::Format(err)),
-            };
-        }
-
         let mut sink_err = None;
         let result = ::postcard::serialize_with_flavor(
             value,
@@ -124,6 +109,19 @@ impl<T: ::serde::Serialize + ?Sized> Encode<T> for Postcard {
             return Err(EncodeError::Sink(err));
         }
         result.map_err(EncodeError::Format)
+    }
+
+    #[inline]
+    fn encode_to_slice(
+        &self,
+        value: &T,
+        out: &mut [u8],
+    ) -> Result<usize, EncodeError<Self::Error, BufferFull>> {
+        match ::postcard::to_slice(value, out) {
+            Ok(written) => Ok(written.len()),
+            Err(::postcard::Error::SerializeBufferFull) => Err(EncodeError::Sink(BufferFull)),
+            Err(err) => Err(EncodeError::Format(err)),
+        }
     }
 }
 

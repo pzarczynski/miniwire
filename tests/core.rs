@@ -27,20 +27,20 @@ fn cobs_spec_vectors() {
     ];
 
     for &(raw, expected) in vectors {
-        let len = enc.encode(&mut out, &Raw, raw).unwrap();
-        assert_eq!(&out[..len], expected);
-        assert!(len <= Cobs::max_encoded_len(raw.len()));
+        let wire = enc.encode(&mut out, &Raw, raw).unwrap();
+        assert_eq!(wire, expected);
+        assert!(wire.len() <= Cobs::max_encoded_len(raw.len()));
 
-        let mut input = &out[..len];
+        let mut input: &[u8] = wire;
         assert_eq!(dec.next(&mut input).unwrap().unwrap().skip_verify().decode(&Raw).unwrap(), raw);
         assert!(dec.next(&mut input).is_none());
     }
 
     // 254 non-zero bytes must omit the trailing 0x01 (minimal COBS).
     let block = [0x5Au8; 254];
-    let len = enc.encode(&mut out, &Raw, block.as_slice()).unwrap();
-    assert_eq!(len, 256);
-    assert_eq!((out[0], &out[1..255], out[255]), (0xFF, block.as_slice(), 0x00));
+    let wire = enc.encode(&mut out, &Raw, block.as_slice()).unwrap();
+    assert_eq!(wire.len(), 256);
+    assert_eq!((wire[0], &wire[1..255], wire[255]), (0xFF, block.as_slice(), 0x00));
 }
 
 #[test]
@@ -74,9 +74,8 @@ fn cobs_chunked_boundaries_and_classic_compat() {
         let max_len = Cobs::max_encoded_len(payload.len());
         let head = Cobs.in_place_head(max_len).unwrap();
         out_chunked[head..head + payload.len()].copy_from_slice(payload);
-        let len_in_place =
-            Cobs.finish_in_place(&mut out_chunked[..max_len], head, payload.len()).unwrap();
-        assert_eq!(&out_chunked[..len_in_place], &out[..len]);
+        let range = Cobs.finish_in_place(&mut out_chunked[..max_len], head, payload.len()).unwrap();
+        assert_eq!(&out_chunked[range], &out[..len]);
 
         let mut decoded = None;
         for mut byte in out[..len].chunks(1) {
@@ -140,9 +139,8 @@ fn cobs_randomized_chunked_round_trips() {
         let max_len = Cobs::max_encoded_len(payload.len());
         let head = Cobs.in_place_head(max_len).unwrap();
         in_place[head..head + payload.len()].copy_from_slice(&payload);
-        let in_place_len =
-            Cobs.finish_in_place(&mut in_place[..max_len], head, payload.len()).unwrap();
-        assert_eq!(&in_place[..in_place_len], &wire[..wire_len]);
+        let range = Cobs.finish_in_place(&mut in_place[..max_len], head, payload.len()).unwrap();
+        assert_eq!(&in_place[range], &wire[..wire_len]);
 
         let dec_step = ((next_u64() as usize) % 29) + 1;
         let mut decoded = None;
@@ -166,8 +164,8 @@ fn cobs_decode_errors_and_resync() {
 
     let enc = Encoder::new(Cobs);
     let mut stream = [0u8; 64];
-    let n1 = enc.encode(&mut stream, &Raw, b"way-too-long-for-cap-4").unwrap();
-    let n2 = enc.encode(&mut stream[n1..], &Raw, b"ok").unwrap();
+    let n1 = enc.frame(&mut stream, |w| w.bytes(b"way-too-long-for-cap-4")).unwrap();
+    let n2 = enc.frame(&mut stream[n1..], |w| w.bytes(b"ok")).unwrap();
 
     let mut small = cobs_decoder::<4>();
     let mut events = Vec::new();
@@ -223,7 +221,10 @@ fn encoder_overflow_poisoning_and_in_place_bounds() {
     let mut scratch = [0u8; 512];
     for payload in [b"".as_slice(), &[0x5A; 254], &[0x5A; 255], &boundary_255_zero, &[0x5A; 508]] {
         let max_len = Cobs::max_encoded_len(payload.len());
-        assert_eq!(enc.encode(&mut scratch[..max_len], &Raw, payload), Ok(max_len));
+        assert_eq!(
+            enc.encode(&mut scratch[..max_len], &Raw, payload).map(|w| w.len()),
+            Ok(max_len)
+        );
         assert_eq!(
             enc.encode(&mut scratch[..max_len - 1], &Raw, payload),
             Err(EncodeError::Sink(BufferFull))
@@ -233,7 +234,10 @@ fn encoder_overflow_poisoning_and_in_place_bounds() {
     let hdr = Le(0x1234u16);
     let payload = [0x5Au8; 252];
     let max_len = Cobs::max_encoded_len(2 + payload.len());
-    assert_eq!(enc.encode_with_header(&mut scratch[..max_len], &hdr, &Raw, &payload), Ok(max_len));
+    assert_eq!(
+        enc.encode_with_header(&mut scratch[..max_len], &hdr, &Raw, &payload).map(|w| w.len()),
+        Ok(max_len)
+    );
     assert_eq!(
         enc.encode_with_header(&mut scratch[..max_len - 1], &hdr, &Raw, &payload),
         Err(EncodeError::Sink(BufferFull))
@@ -245,12 +249,12 @@ fn encoder_overflow_poisoning_and_in_place_bounds() {
 
     // Direct `finish_in_place` bounds checks.
     let mut buf = [0u8; 64];
-    assert_eq!(Cobs.finish_in_place(&mut buf[..1], 2, 0), Err(BufferFull));
-    assert_eq!(Cobs.finish_in_place(&mut buf, 1, 0), Err(BufferFull));
-    assert_eq!(Cobs.finish_in_place(&mut buf, 2, usize::MAX), Err(BufferFull));
-    assert_eq!(Cobs.finish_in_place(&mut buf, 2, 63), Err(BufferFull));
+    assert_eq!(Cobs.finish_in_place(&mut buf[..1], 1, 0), Err(BufferFull));
+    assert_eq!(Cobs.finish_in_place(&mut buf, 0, 0), Err(BufferFull));
+    assert_eq!(Cobs.finish_in_place(&mut buf, 1, usize::MAX), Err(BufferFull));
+    assert_eq!(Cobs.finish_in_place(&mut buf, 1, 63), Err(BufferFull));
     let mut two = [0u8; 2];
-    assert_eq!(Cobs.finish_in_place(&mut two, 2, 0), Ok(2));
+    assert_eq!(Cobs.finish_in_place(&mut two, 1, 0), Ok(0..2));
     assert_eq!(two, [0x01, 0x00]);
     assert_eq!(NoFraming.finish_in_place(&mut buf[..8], 1, 0), Err(BufferFull));
     assert_eq!(NoFraming.finish_in_place(&mut buf[..8], 0, 9), Err(BufferFull));
@@ -289,14 +293,14 @@ fn decoder_external_slice_reset_and_const_sizing() {
     let framing = Cobs;
     let enc = Encoder::new(&framing);
     let mut wire = [0u8; 64];
-    let n = enc.encode(&mut wire, &Raw, b"alpha").unwrap();
+    let frame = enc.encode(&mut wire, &Raw, b"alpha").unwrap();
 
     let mut scratch = [0u8; 32];
     let mut dec = Decoder::new(&framing, scratch.as_mut_slice());
-    assert!(dec.next(&mut &wire[..2]).is_none());
+    assert!(dec.next(&mut &frame[..2]).is_none());
     dec.reset();
 
-    let mut input = &wire[..n];
+    let mut input: &[u8] = frame;
     assert_eq!(dec.next(&mut input).unwrap().unwrap().skip_verify().as_bytes(), b"alpha");
     assert!(dec.next(&mut input).is_none());
 }
@@ -306,24 +310,24 @@ fn headers_primitive_and_variable_length() {
     let enc = Encoder::new(NoFraming);
     let mut out = [0u8; 32];
 
-    let n = enc.encode_with_header(&mut out, &(), &Raw, b"u").unwrap();
-    assert_eq!(VerifiedFrame::new(&out[..n]).split_header::<()>().unwrap().1.as_bytes(), b"u");
+    let f = enc.encode_with_header(&mut out, &(), &Raw, b"u").unwrap();
+    assert_eq!(VerifiedFrame::new(f).split_header::<()>().unwrap().1.as_bytes(), b"u");
 
-    let n = enc.encode_with_header(&mut out, &0x42u8, &Raw, b"x").unwrap();
-    let (h, body) = VerifiedFrame::new(&out[..n]).split_header::<u8>().unwrap();
+    let f = enc.encode_with_header(&mut out, &0x42u8, &Raw, b"x").unwrap();
+    let (h, body) = VerifiedFrame::new(f).split_header::<u8>().unwrap();
     assert_eq!((h, body.as_bytes()), (0x42, b"x".as_slice()));
 
-    let n = enc.encode_with_header(&mut out, &Le(0x1234u16), &Raw, b"").unwrap();
-    assert_eq!(&out[..n], &[0x34, 0x12]);
-    assert_eq!(VerifiedFrame::new(&out[..n]).split_header::<Le<u16>>().unwrap().0, Le(0x1234));
+    let f = enc.encode_with_header(&mut out, &Le(0x1234u16), &Raw, b"").unwrap();
+    assert_eq!(f, &[0x34, 0x12]);
+    assert_eq!(VerifiedFrame::new(f).split_header::<Le<u16>>().unwrap().0, Le(0x1234));
 
-    let n = enc.encode_with_header(&mut out, &Be(0x1234u16), &Raw, b"").unwrap();
-    assert_eq!(&out[..n], &[0x12, 0x34]);
-    assert_eq!(VerifiedFrame::new(&out[..n]).split_header::<Be<u16>>().unwrap().0, Be(0x1234));
+    let f = enc.encode_with_header(&mut out, &Be(0x1234u16), &Raw, b"").unwrap();
+    assert_eq!(f, &[0x12, 0x34]);
+    assert_eq!(VerifiedFrame::new(f).split_header::<Be<u16>>().unwrap().0, Be(0x1234));
 
     let hdr = [1u8, 2, 3, 4];
-    let n = enc.encode_with_header(&mut out, &hdr, &Raw, b"body").unwrap();
-    let (h, body) = VerifiedFrame::new(&out[..n]).split_header::<[u8; 4]>().unwrap();
+    let f = enc.encode_with_header(&mut out, &hdr, &Raw, b"body").unwrap();
+    let (h, body) = VerifiedFrame::new(f).split_header::<[u8; 4]>().unwrap();
     assert_eq!((h, body.as_bytes()), (hdr, b"body".as_slice()));
 
     assert_eq!(
@@ -367,8 +371,8 @@ fn headers_primitive_and_variable_length() {
         VarHeader { kind: 7, timestamp: None },
         VarHeader { kind: 8, timestamp: Some(0x1122_3344) },
     ] {
-        let n = enc.encode_with_header(&mut out, &hdr, &Raw, b"msg").unwrap();
-        let (decoded, body) = VerifiedFrame::new(&out[..n]).split_header::<VarHeader>().unwrap();
+        let f = enc.encode_with_header(&mut out, &hdr, &Raw, b"msg").unwrap();
+        let (decoded, body) = VerifiedFrame::new(f).split_header::<VarHeader>().unwrap();
         assert_eq!((decoded, body.as_bytes()), (hdr, b"msg".as_slice()));
     }
     assert_eq!(
@@ -411,11 +415,12 @@ fn custom_checksum_and_trailer_overflow() {
     assert_eq!(enc.encode(&mut too_small, &Raw, b"abc"), Err(EncodeError::Sink(BufferFull)));
 
     let mut wire = [0u8; 4];
-    let n = enc.encode(&mut wire, &Raw, b"abc").unwrap();
-    assert_eq!(UnverifiedFrame::new(&wire[..n]).verify(&check).unwrap().as_bytes(), b"abc");
+    let frame = enc.encode(&mut wire, &Raw, b"abc").unwrap();
+    assert_eq!(UnverifiedFrame::new(frame).verify(&check).unwrap().as_bytes(), b"abc");
 
-    wire[n - 1] ^= 0xFF;
-    assert_eq!(UnverifiedFrame::new(&wire[..n]).verify(&check), Err(VerifyError::ChecksumMismatch));
+    let n = frame.len();
+    frame[n - 1] ^= 0xFF;
+    assert_eq!(UnverifiedFrame::new(frame).verify(&check), Err(VerifyError::ChecksumMismatch));
     assert_eq!(
         UnverifiedFrame::new(&[]).verify(&check),
         Err(VerifyError::Truncated(Truncated { available: 0, needed: 1 })),
@@ -493,12 +498,13 @@ fn custom_streaming_framer() {
     let enc = Encoder::new(framing);
     let mut dec = Decoder::new(framing, [0u8; 16]);
     let mut wire = [0u8; 16];
-    let len = enc.encode(&mut wire, &Raw, b"hello").unwrap();
-    assert_eq!(&wire[..len], b"hello\n");
-    assert_eq!(dec.next(&mut &wire[..len]).unwrap().unwrap().skip_verify().as_bytes(), b"hello");
+    let frame = enc.encode(&mut wire, &Raw, b"hello").unwrap();
+    assert_eq!(frame, b"hello\n");
+    assert_eq!(dec.next(&mut &*frame).unwrap().unwrap().skip_verify().as_bytes(), b"hello");
 
     // Infallible `EncodeError<Infallible>` converts directly into `BufferFull`.
-    let res: Result<usize, BufferFull> = (|| Ok(enc.encode(&mut wire[..2], &Raw, b"hello")?))();
+    let res: Result<usize, BufferFull> =
+        (|| Ok(enc.encode(&mut wire[..2], &Raw, b"hello")?.len()))();
     assert_eq!(res, Err(BufferFull));
 }
 

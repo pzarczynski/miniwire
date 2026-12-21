@@ -1,5 +1,7 @@
 //! Wire framing and deframing traits and built-in implementations.
 
+use core::ops::Range;
+
 use crate::error::BufferFull;
 
 /// Incremental single-frame encoder returned by [`Framer::begin`].
@@ -29,6 +31,9 @@ pub trait Framer {
     #[must_use]
     fn begin<'a>(&'a self, out: &'a mut [u8]) -> Self::Encoder<'a>;
 
+    /// Trailing bytes reserved in `out` after the body + checksum for in-place framing.
+    const IN_PLACE_TAIL: usize = 0;
+
     /// Leading bytes to reserve in `out` for in-place framing, or `None` to force streaming.
     ///
     /// Reserve worst-case headroom; buffers smaller than [`max_encoded_len`](Self::max_encoded_len)
@@ -39,14 +44,14 @@ pub trait Framer {
         None
     }
 
-    /// Frames `out[head..head + raw_len]` in place into `out[0..]`, returning the wire length.
+    /// Frames `out[head..head + raw_len]` in place, returning the wire byte range within `out`.
     #[inline]
     fn finish_in_place(
         &self,
         _out: &mut [u8],
         _head: usize,
         _raw_len: usize,
-    ) -> Result<usize, BufferFull> {
+    ) -> Result<Range<usize>, BufferFull> {
         Err(BufferFull)
     }
 }
@@ -56,6 +61,8 @@ impl<F: Framer + ?Sized> Framer for &F {
         = F::Encoder<'a>
     where
         Self: 'a;
+
+    const IN_PLACE_TAIL: usize = F::IN_PLACE_TAIL;
 
     #[inline]
     fn max_encoded_len(&self, raw_len: usize) -> usize {
@@ -78,7 +85,7 @@ impl<F: Framer + ?Sized> Framer for &F {
         out: &mut [u8],
         head: usize,
         raw_len: usize,
-    ) -> Result<usize, BufferFull> {
+    ) -> Result<Range<usize>, BufferFull> {
         (**self).finish_in_place(out, head, raw_len)
     }
 }
@@ -210,11 +217,11 @@ impl Framer for NoFraming {
         out: &mut [u8],
         head: usize,
         raw_len: usize,
-    ) -> Result<usize, BufferFull> {
+    ) -> Result<Range<usize>, BufferFull> {
         if head != 0 || raw_len > out.len() {
             return Err(BufferFull);
         }
-        Ok(raw_len)
+        Ok(0..raw_len)
     }
 }
 

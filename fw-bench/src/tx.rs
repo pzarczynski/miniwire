@@ -9,7 +9,7 @@ use crate::fixtures::CRC32;
 pub fn in_place<T: Serialize>(channel: u16, msg: &T, out: &mut [u8]) -> usize {
     Encoder::with_checksum(Cobs, &CRC32)
         .encode_with_header(out, &Le(channel), &Postcard, msg)
-        .unwrap_or(0)
+        .map_or(0, |w| w.len())
 }
 
 #[inline]

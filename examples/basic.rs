@@ -12,10 +12,16 @@ fn main() {
     let mut offset = 0;
 
     offset += encoder
-        .encode_with_header(&mut wire[offset..], &Le(1u16), &Raw, b"hello\x00world")
+        .frame(&mut wire[offset..], |w| {
+            w.header(&Le(1u16))?;
+            w.bytes(b"hello\x00world")
+        })
         .expect("wire buffer fits frame 1");
     offset += encoder
-        .encode_with_header(&mut wire[offset..], &Le(2u16), &Raw, b"status=ok")
+        .frame(&mut wire[offset..], |w| {
+            w.header(&Le(2u16))?;
+            w.bytes(b"status=ok")
+        })
         .expect("wire buffer fits frame 2");
 
     println!("encoded {offset} wire bytes: {:02x?}", &wire[..offset]);

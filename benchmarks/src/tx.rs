@@ -12,20 +12,18 @@ pub const PIPELINE_ENCODER_T16: Encoder<Cobs, &Le<Crc<u32, Table<16>>>> =
 #[must_use]
 pub fn preencode<T: Serialize>(channel: u16, msg: &T) -> Vec<u8> {
     let mut out = vec![0u8; TX_BUF_LEN];
-    let len = miniwire(channel, msg, &mut out);
-    out.truncate(len);
-    out
+    miniwire(channel, msg, &mut out).to_vec()
 }
 
 #[inline]
-pub fn miniwire<T: Serialize>(channel: u16, msg: &T, out: &mut [u8]) -> usize {
+pub fn miniwire<'a, T: Serialize>(channel: u16, msg: &T, out: &'a mut [u8]) -> &'a [u8] {
     PIPELINE_ENCODER
         .encode_with_header(out, &Le(channel), &Postcard, msg)
         .expect("tx buffer must fit pipeline frame")
 }
 
 #[inline]
-pub fn miniwire_t16<T: Serialize>(channel: u16, msg: &T, out: &mut [u8]) -> usize {
+pub fn miniwire_t16<'a, T: Serialize>(channel: u16, msg: &T, out: &'a mut [u8]) -> &'a [u8] {
     PIPELINE_ENCODER_T16
         .encode_with_header(out, &Le(channel), &Postcard, msg)
         .expect("tx buffer must fit pipeline frame")

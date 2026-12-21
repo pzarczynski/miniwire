@@ -10,32 +10,30 @@ const CRC32: Le<Crc<u32>> = Le(Crc::<u32>::new(&CRC_32_ISO_HDLC));
 fn crc_widths_tables_and_endianness() {
     const CRC8: Crc<u8> = Crc::<u8>::new(&CRC_8_SMBUS);
     let mut wire = [0u8; 32];
-    let n = Encoder::with_checksum(NoFraming, &CRC8).encode(&mut wire, &Raw, b"crc8").unwrap();
-    assert_eq!(n, 5);
-    assert_eq!(UnverifiedFrame::new(&wire[..n]).verify(&CRC8).unwrap().as_bytes(), b"crc8");
+    let wire_crc8 =
+        Encoder::with_checksum(NoFraming, &CRC8).encode(&mut wire, &Raw, b"crc8").unwrap();
+    assert_eq!(wire_crc8.len(), 5);
+    assert_eq!(UnverifiedFrame::new(wire_crc8).verify(&CRC8).unwrap().as_bytes(), b"crc8");
     assert!(!CRC8.verify(b"crc8", &[]));
 
     const RAW_CRC32: Crc<u32> = Crc::<u32>::new(&CRC_32_ISO_HDLC);
     let payload = b"endian-test";
     let mut wire_le = [0u8; 32];
     let mut wire_be = [0u8; 32];
-    let n_le = Encoder::with_checksum(NoFraming, Le(&RAW_CRC32))
+    let le = Encoder::with_checksum(NoFraming, Le(&RAW_CRC32))
         .encode(&mut wire_le, &Raw, payload)
         .unwrap();
-    let n_be = Encoder::with_checksum(NoFraming, Be(&RAW_CRC32))
+    let be = Encoder::with_checksum(NoFraming, Be(&RAW_CRC32))
         .encode(&mut wire_be, &Raw, payload)
         .unwrap();
 
     let mut expected_be = [0u8; 4];
-    expected_be.copy_from_slice(&wire_le[payload.len()..n_le]);
+    expected_be.copy_from_slice(&le[payload.len()..]);
     expected_be.reverse();
-    assert_eq!(&wire_be[payload.len()..n_be], &expected_be);
+    assert_eq!(&be[payload.len()..], &expected_be);
+    assert_eq!(UnverifiedFrame::new(be).verify(&Be(&RAW_CRC32)).unwrap().as_bytes(), payload);
     assert_eq!(
-        UnverifiedFrame::new(&wire_be[..n_be]).verify(&Be(&RAW_CRC32)).unwrap().as_bytes(),
-        payload
-    );
-    assert_eq!(
-        UnverifiedFrame::new(&wire_be[..n_be]).verify(&Le(&RAW_CRC32)),
+        UnverifiedFrame::new(be).verify(&Le(&RAW_CRC32)),
         Err(VerifyError::ChecksumMismatch)
     );
     assert!(!Le(&RAW_CRC32).verify(payload, &[0u8; 5]));
@@ -43,19 +41,16 @@ fn crc_widths_tables_and_endianness() {
     const CRC64_NO_TABLE: Be<Crc<u64, NoTable>> = Be(Crc::<u64, NoTable>::new(&CRC_64_ECMA_182));
     const CRC32_T16: Le<Crc<u32, Table<16>>> = Le(Crc::<u32, Table<16>>::new(&CRC_32_ISO_HDLC));
 
-    let n64 = Encoder::with_checksum(NoFraming, &CRC64_NO_TABLE)
+    let f64 = Encoder::with_checksum(NoFraming, &CRC64_NO_TABLE)
         .encode(&mut wire, &Raw, payload)
         .unwrap();
-    assert_eq!(n64, payload.len() + 8);
-    assert_eq!(
-        UnverifiedFrame::new(&wire[..n64]).verify(&CRC64_NO_TABLE).unwrap().as_bytes(),
-        payload
-    );
+    assert_eq!(f64.len(), payload.len() + 8);
+    assert_eq!(UnverifiedFrame::new(f64).verify(&CRC64_NO_TABLE).unwrap().as_bytes(), payload);
 
-    let n16 =
+    let f16 =
         Encoder::with_checksum(NoFraming, &CRC32_T16).encode(&mut wire, &Raw, payload).unwrap();
-    assert_eq!(&wire[..n16], &wire_le[..n_le]);
-    assert_eq!(UnverifiedFrame::new(&wire[..n16]).verify(&CRC32_T16).unwrap().as_bytes(), payload);
+    assert_eq!(f16, le);
+    assert_eq!(UnverifiedFrame::new(f16).verify(&CRC32_T16).unwrap().as_bytes(), payload);
 }
 
 #[test]
@@ -64,10 +59,11 @@ fn crc_mismatch_truncated_and_peek_before_verify() {
     let mut dec = Decoder::new(Cobs, [0u8; 64]);
     let mut out = [0u8; 64];
 
-    let len = enc.encode_with_header(&mut out, &0x99u8, &Raw, b"payload").unwrap();
-    out[len - 2] ^= 0xFF;
+    let wire = enc.encode_with_header(&mut out, &0x99u8, &Raw, b"payload").unwrap();
+    let len = wire.len();
+    wire[len - 2] ^= 0xFF;
 
-    let frame = dec.next(&mut &out[..len]).unwrap().unwrap();
+    let frame = dec.next(&mut &*wire).unwrap().unwrap();
     assert_eq!(frame.peek_header::<u8>(), Ok(0x99));
     assert_eq!(frame.verify(&CRC32), Err(VerifyError::ChecksumMismatch));
 
@@ -97,9 +93,6 @@ fn const_buffer_sizing_with_crc() {
     let mut tx = [0u8; TX_LEN];
     let mut dec = Decoder::new(Cobs, [0u8; RX_LEN]);
     let payload = [0xAAu8; PAYLOAD_LEN];
-    let n = ENC.encode(&mut tx, &Raw, payload.as_slice()).unwrap();
-    assert_eq!(
-        dec.next(&mut &tx[..n]).unwrap().unwrap().verify(&CRC32).unwrap().as_bytes(),
-        payload
-    );
+    let wire = ENC.encode(&mut tx, &Raw, payload.as_slice()).unwrap();
+    assert_eq!(dec.next(&mut &*wire).unwrap().unwrap().verify(&CRC32).unwrap().as_bytes(), payload);
 }

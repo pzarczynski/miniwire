@@ -23,10 +23,10 @@ struct BorrowedMsg<'a> {
 fn round_trip_borrowed_and_streaming_large_payload() {
     let mut out = [0u8; 128];
     let msg = BorrowedMsg { tag: "sensor-a", payload: b"\x00\x01\x02" };
-    let n = Encoder::new(NoFraming).encode(&mut out, &Postcard, &msg).unwrap();
-    assert_eq!(VerifiedFrame::new(&out[..n]).decode::<BorrowedMsg<'_>, _>(&Postcard).unwrap(), msg);
+    let wire = Encoder::new(NoFraming).encode(&mut out, &Postcard, &msg).unwrap();
+    assert_eq!(VerifiedFrame::new(wire).decode::<BorrowedMsg<'_>, _>(&Postcard).unwrap(), msg);
 
-    // Payload exceeding `EmitFlavor`'s 32 B buffer through a writer without `spare()`.
+    // Payload exceeding `EmitFlavor`'s 32 B buffer through a streaming writer.
     struct VecWriter<'a>(&'a mut Vec<u8>);
     impl Writer for VecWriter<'_> {
         type Error = Infallible;
@@ -45,9 +45,9 @@ fn round_trip_borrowed_and_streaming_large_payload() {
     }
 
     let large = LargeMsg { prefix: [0x11; 20], mid: &[0x22; 40], tail: [0x33; 20] };
-    // Exercise the `spare()` fast path with a payload exceeding `EmitFlavor`'s 32 B buffer.
-    let n = Encoder::new(NoFraming).encode(&mut out, &Postcard, &large).unwrap();
-    assert_eq!(VerifiedFrame::new(&out[..n]).decode::<LargeMsg<'_>, _>(&Postcard).unwrap(), large);
+    // Exercise the `encode_to_slice()` fast path with a payload exceeding `EmitFlavor`'s 32 B buffer.
+    let wire = Encoder::new(NoFraming).encode(&mut out, &Postcard, &large).unwrap();
+    assert_eq!(VerifiedFrame::new(wire).decode::<LargeMsg<'_>, _>(&Postcard).unwrap(), large);
 
     let mut bytes = Vec::new();
     Postcard.encode(&large, &mut VecWriter(&mut bytes)).unwrap();
@@ -67,7 +67,7 @@ fn round_trip_borrowed_and_streaming_large_payload() {
 }
 
 #[test]
-fn encode_errors_short_circuit_and_spare_path() {
+fn encode_errors_short_circuit_and_slice_path() {
     struct FnWriter<F>(F);
     impl<E, F: FnMut(&[u8]) -> Result<(), E>> Writer for FnWriter<F> {
         type Error = E;
@@ -120,45 +120,12 @@ fn encode_errors_short_circuit_and_spare_path() {
     );
     assert_eq!((res, calls), (Err(EncodeError::Sink(BufferFull)), 1));
 
-    struct SliceWriter<'a> {
-        buf:    &'a mut [u8],
-        pos:    usize,
-        failed: bool,
-    }
-    impl Writer for SliceWriter<'_> {
-        type Error = BufferFull;
-
-        fn write(&mut self, bytes: &[u8]) -> Result<(), BufferFull> {
-            let end = self.pos.checked_add(bytes.len()).ok_or(BufferFull)?;
-            self.buf.get_mut(self.pos..end).ok_or(BufferFull)?.copy_from_slice(bytes);
-            self.pos = end;
-            Ok(())
-        }
-
-        fn spare(&mut self) -> Option<&mut [u8]> {
-            (!self.failed).then(|| &mut self.buf[self.pos..])
-        }
-
-        fn advance(&mut self, len: usize) -> Result<(), BufferFull> {
-            let Some(end) = self.pos.checked_add(len).filter(|&e| e <= self.buf.len()) else {
-                self.failed = true;
-                return Err(BufferFull);
-            };
-            self.pos = end;
-            Ok(())
-        }
-    }
-
     let mut small = [0u8; 2];
-    let mut sw = SliceWriter { buf: &mut small, pos: 0, failed: false };
-    assert_eq!(Postcard.encode(&msg, &mut sw), Err(EncodeError::Sink(BufferFull)));
-    assert!(sw.failed);
+    assert_eq!(Postcard.encode_to_slice(&msg, &mut small), Err(EncodeError::Sink(BufferFull)));
 
     let mut ok_buf = [0u8; 16];
-    let mut sw_ok = SliceWriter { buf: &mut ok_buf, pos: 0, failed: false };
     assert_eq!(
-        Postcard.encode(&FailingSerialize, &mut sw_ok),
+        Postcard.encode_to_slice(&FailingSerialize, &mut ok_buf),
         Err(EncodeError::Format(postcard::Error::SerdeSerCustom)),
     );
-    assert!(!sw_ok.failed);
 }

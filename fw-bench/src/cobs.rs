@@ -3,8 +3,8 @@ use miniwire::prelude::*;
 const COBS_ENCODER: Encoder<Cobs> = Encoder::new(Cobs);
 
 #[inline]
-pub fn encode_in_place(src: &[u8], out: &mut [u8]) -> usize {
-    COBS_ENCODER.encode(out, &Raw, src).unwrap_or(0)
+pub fn encode_in_place<'a>(src: &[u8], out: &'a mut [u8]) -> &'a [u8] {
+    COBS_ENCODER.encode(out, &Raw, src).unwrap_or(&mut [])
 }
 
 #[inline]

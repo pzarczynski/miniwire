@@ -43,6 +43,18 @@ fn bench_tx<T: Serialize>(
     });
 }
 
+fn bench_tx_slice<T: Serialize>(
+    bencher: Bencher,
+    msg: &T,
+    mut encode: impl for<'a> FnMut(u16, &T, &'a mut [u8]) -> &'a [u8],
+) {
+    let mut out = [0u8; TX_BUF_LEN];
+    bencher.bench_local(|| {
+        let wire = encode(1, black_box(msg), &mut out);
+        black_box(wire);
+    });
+}
+
 fn bench_rx<T: Serialize, R>(bencher: Bencher, msg: &T, decode: impl Fn(&[u8], &mut [u8]) -> R) {
     let wire = tx::preencode(1, msg);
     let mut buf = [0u8; RX_BUF_LEN];
@@ -165,7 +177,7 @@ mod tx_pipeline {
 
     #[divan::bench]
     fn small_miniwire(b: Bencher) {
-        bench_tx(b, &SMALL_MSG, tx::miniwire);
+        bench_tx_slice(b, &SMALL_MSG, tx::miniwire);
     }
     #[divan::bench]
     fn small_naive_cobs(b: Bencher) {
@@ -178,7 +190,7 @@ mod tx_pipeline {
     }
     #[divan::bench]
     fn large_miniwire(b: Bencher) {
-        bench_tx(b, &LARGE_MSG, tx::miniwire);
+        bench_tx_slice(b, &LARGE_MSG, tx::miniwire);
     }
     #[divan::bench]
     fn large_naive_cobs(b: Bencher) {
@@ -191,7 +203,7 @@ mod tx_pipeline {
     }
     #[divan::bench]
     fn large_bytes_miniwire(b: Bencher) {
-        bench_tx(b, &LARGE_BYTES_MSG, tx::miniwire);
+        bench_tx_slice(b, &LARGE_BYTES_MSG, tx::miniwire);
     }
     #[divan::bench]
     fn large_bytes_naive_cobs(b: Bencher) {
@@ -210,7 +222,7 @@ mod tx_pipeline_t16 {
 
     #[divan::bench]
     fn small_miniwire(b: Bencher) {
-        bench_tx(b, &SMALL_MSG, tx::miniwire_t16);
+        bench_tx_slice(b, &SMALL_MSG, tx::miniwire_t16);
     }
     #[divan::bench]
     fn small_naive_cobs(b: Bencher) {
@@ -224,7 +236,7 @@ mod tx_pipeline_t16 {
     }
     #[divan::bench]
     fn large_miniwire(b: Bencher) {
-        bench_tx(b, &LARGE_MSG, tx::miniwire_t16);
+        bench_tx_slice(b, &LARGE_MSG, tx::miniwire_t16);
     }
     #[divan::bench]
     fn large_naive_cobs(b: Bencher) {
@@ -238,7 +250,7 @@ mod tx_pipeline_t16 {
     }
     #[divan::bench]
     fn large_bytes_miniwire(b: Bencher) {
-        bench_tx(b, &LARGE_BYTES_MSG, tx::miniwire_t16);
+        bench_tx_slice(b, &LARGE_BYTES_MSG, tx::miniwire_t16);
     }
     #[divan::bench]
     fn large_bytes_naive_cobs(b: Bencher) {

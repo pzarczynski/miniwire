@@ -72,14 +72,11 @@ pub extern "C" fn reset() -> ! {
 
     #[cfg(feature = "cobs-in-place")]
     {
-        let n = miniwire_fw_bench::cobs::encode_in_place(
+        let wire = miniwire_fw_bench::cobs::encode_in_place(
             black_box(&fixtures::SMALL_MIXED),
             black_box(&mut tx_buf),
         );
-        black_box(miniwire_fw_bench::cobs::decode_miniwire(
-            black_box(&tx_buf[..n]),
-            black_box(&mut rx_buf),
-        ));
+        black_box(miniwire_fw_bench::cobs::decode_miniwire(black_box(wire), black_box(&mut rx_buf)));
     }
 
     #[cfg(feature = "cobs-stream")]

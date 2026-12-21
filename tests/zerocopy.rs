@@ -33,9 +33,8 @@ fn zerocopy_struct_enum_and_errors() {
     for (kind, payload) in [(Kind::Telemetry, b"payload".as_slice()), (Kind::Ping, b"".as_slice())]
     {
         let hdr = Zerocopy::new(WireHdr { kind, flags: 0x80, seq: U16::new(512) });
-        let len = enc.encode_with_header(&mut out, &hdr, &Raw, payload).unwrap();
-        let (decoded, body) =
-            VerifiedFrame::new(&out[..len]).split_header::<Zerocopy<WireHdr>>().unwrap();
+        let wire = enc.encode_with_header(&mut out, &hdr, &Raw, payload).unwrap();
+        let (decoded, body) = VerifiedFrame::new(wire).split_header::<Zerocopy<WireHdr>>().unwrap();
         assert_eq!((decoded, body.as_bytes()), (hdr, payload));
     }
 
@@ -54,9 +53,9 @@ fn zerocopy_unaligned_slice_and_zst() {
     assert!(core::mem::align_of::<AlignedHdr>() >= 4);
     let hdr = Zerocopy::new(AlignedHdr { a: 0x1122_3344, b: 0x5566_7788 });
     let mut buf = [0u8; 16];
-    let n = Encoder::new(NoFraming).encode_with_header(&mut buf[1..], &hdr, &Raw, b"tail").unwrap();
-    let (decoded, body) =
-        VerifiedFrame::new(&buf[1..1 + n]).split_header::<Zerocopy<AlignedHdr>>().unwrap();
+    let wire =
+        Encoder::new(NoFraming).encode_with_header(&mut buf[1..], &hdr, &Raw, b"tail").unwrap();
+    let (decoded, body) = VerifiedFrame::new(wire).split_header::<Zerocopy<AlignedHdr>>().unwrap();
     assert_eq!((decoded, body.as_bytes()), (hdr, b"tail".as_slice()));
 
     let (zst, body) = VerifiedFrame::new(b"abc").split_header::<Zerocopy<()>>().unwrap();
