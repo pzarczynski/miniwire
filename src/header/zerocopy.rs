@@ -6,13 +6,9 @@ use crate::error::{Truncated, ZerocopyError};
 crate::transparent_wrapper! {
     /// Typed wire [`Header`] wrapper backed by [`zerocopy`].
     ///
-    /// Implements [`Header`] for any `T: TryFromBytes + IntoBytes + Immutable`. Decoding copies
-    /// from unaligned input slices safely via [`TryFromBytes::try_read_from_bytes`] and validates
-    /// bit patterns (e.g. `#[repr(u8)]` enum discriminants), returning
-    /// [`ZerocopyError::Truncated`] or [`ZerocopyError::InvalidValue`].
-    ///
-    /// For portable wire layouts, mark `T` with `#[repr(C)]` (no padding bytes) and use
-    /// `zerocopy::little_endian` or `zerocopy::big_endian` multi-byte fields.
+    /// Decoding copies safely from unaligned slices and validates bit patterns (e.g. enum
+    /// discriminants). Mark `T` with `#[repr(C)]` and explicit-endian fields for portable wire
+    /// layouts.
     pub struct Zerocopy;
 }
 

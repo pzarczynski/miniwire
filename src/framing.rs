@@ -1,41 +1,31 @@
-//! Wire framing and deframing traits and built-in implementations ([`Cobs`], [`NoFraming`]).
+//! Wire framing and deframing traits and built-in implementations.
 
 use crate::error::BufferFull;
 
-/// Incremental single-frame wire encoder returned by [`Framer::begin`].
+/// Incremental single-frame encoder returned by [`Framer::begin`].
 ///
-/// Implementors should poison internal state on the first [`BufferFull`] error so subsequent
-/// [`encode`](Self::encode) or [`finalize`](Self::finalize) calls cannot emit a truncated frame.
+/// Implementors should poison internal state on the first [`BufferFull`] so subsequent calls
+/// cannot emit a truncated frame.
 pub trait FrameEncoder {
     /// Encodes `input` bytes into the active frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BufferFull`] if the destination slice cannot fit the encoded bytes or the
-    /// encoder has already been poisoned by an earlier error.
     fn encode(&mut self, input: &[u8]) -> Result<(), BufferFull>;
 
-    /// Writes any framing trailer/delimiter and returns the total number of wire bytes written.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BufferFull`] if the destination slice cannot fit the framing trailer/delimiter
-    /// or the encoder has already been poisoned by an earlier error.
+    /// Finalizes the frame and returns the wire byte count written.
     fn finalize(self) -> Result<usize, BufferFull>;
 }
 
-/// Wire framing strategy for encoding byte frames into caller-owned buffers.
+/// Wire framing strategy for encoding into caller-owned buffers.
 pub trait Framer {
-    /// Incremental encoder borrowing the framer and destination slice.
+    /// Incremental encoder borrowing the framer and output slice.
     type Encoder<'a>: FrameEncoder
     where
         Self: 'a;
 
-    /// Returns a saturating upper bound on the encoded wire length for `raw_len` unframed bytes.
+    /// Saturating upper bound on wire length for `raw_len` unframed bytes.
     #[must_use]
     fn max_encoded_len(&self, raw_len: usize) -> usize;
 
-    /// Begins encoding a single frame into `out`.
+    /// Begins streaming a frame into `out`.
     #[must_use]
     fn begin<'a>(&'a self, out: &'a mut [u8]) -> Self::Encoder<'a>;
 }
@@ -74,18 +64,17 @@ pub enum DeframeStatus<'a> {
 
 /// Streaming wire deframer used by [`Decoder`](crate::Decoder).
 pub trait Deframer {
-    /// Per-stream incremental decoder state.
+    /// Per-stream decoder state.
     type State;
 
-    /// Initial state for a fresh or reset stream.
+    /// Initial or reset state.
     const INIT: Self::State;
 
     /// Consumes bytes from `*input`, writing deframed output into `buf`.
     ///
-    /// Implementors must advance `*input` past consumed bytes, leave `*input` empty whenever
-    /// returning [`DeframeStatus::NeedMore`] (so `while let Some(_) = decoder.next(&mut chunk)`
-    /// loops do not drop trailing bytes), reset or transition `state` to a resync state on
-    /// completion or error, and never panic even if `buf.len()` shrinks between calls.
+    /// Must leave `*input` empty on [`DeframeStatus::NeedMore`] (so `while let Some(_)` loops do
+    /// not drop trailing bytes), reset/resync `state` on frame or error, and never panic if
+    /// `buf.len()` shrinks between calls.
     fn decode<'b>(
         &self,
         state: &mut Self::State,
@@ -145,16 +134,15 @@ impl FrameEncoder for NoFramingEncoder<'_> {
     }
 }
 
-/// Identity [`Framer`] for packetized transports (UDP, radio, CAN-FD) that already provide frame
-/// boundaries.
+/// Identity [`Framer`] for packetized transports (UDP, radio, CAN-FD).
 ///
-/// Deliberately does not implement [`Deframer`]; on RX, pass the received datagram slice directly
-/// to [`UnverifiedFrame::new`](crate::UnverifiedFrame::new).
+/// Intentionally omits [`Deframer`]; pass received datagrams to
+/// [`UnverifiedFrame::new`](crate::UnverifiedFrame::new).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoFraming;
 
 impl NoFraming {
-    /// Returns `raw_len` unchanged (no framing overhead).
+    /// Returns `raw_len` unchanged.
     #[inline]
     #[must_use]
     pub const fn max_encoded_len(raw_len: usize) -> usize {

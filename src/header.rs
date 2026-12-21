@@ -1,39 +1,24 @@
 //! Frame header trait and built-in implementations.
 //!
-//! Built-in [`Header`] implementations cover `()`, `u8`, `i8`, `[u8; N]`, explicit-endian
-//! [`Le<T>`] / [`Be<T>`] for all fixed-width integer types (`u8`–`u128`, `i8`–`i128`), and
-//! `Zerocopy<T>` (with the `zerocopy` feature). Bare multi-byte integers are intentionally
-//! omitted so wire byte order is always explicit.
+//! Bare multi-byte integers are intentionally omitted so wire byte order is always explicit via
+//! [`Le`] or [`Be`].
 
 use core::convert::Infallible;
 
 use crate::endian::{Be, Le};
 use crate::error::Truncated;
 
-/// Wire header prepended to a frame body and peeled off via
-/// [`VerifiedFrame::split_header`](crate::VerifiedFrame::split_header) or inspected via
-/// [`UnverifiedFrame::peek_header`](crate::UnverifiedFrame::peek_header).
-///
-/// Streaming `emit` and slice-splitting `decode` support both fixed-size and variable-length
-/// headers.
+/// Wire header prepended to a frame body (supports fixed-size and variable-length headers).
 pub trait Header: Sized {
-    /// Error returned when decoding fails (e.g. [`Truncated`]).
+    /// Decode error type (e.g. [`Truncated`]).
     type Error;
 
     /// Emits the header's wire bytes in order via `emit`.
-    ///
-    /// # Errors
-    ///
-    /// Returns any error produced by `emit`.
     fn encode<E, F>(&self, emit: F) -> Result<(), E>
     where
         F: FnMut(&[u8]) -> Result<(), E>;
 
-    /// Decodes a header from the start of `bytes`, returning `(header, remaining_bytes)`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Self::Error`] if `bytes` is too short or does not start with a valid header.
+    /// Decodes a header from the start of `bytes`, returning `(header, rest)`.
     fn decode(bytes: &[u8]) -> Result<(Self, &[u8]), Self::Error>;
 }
 

@@ -1,11 +1,9 @@
-//! Error types for framing, verification, header decoding, and payload serialization.
-//!
-//! All error types implement [`core::error::Error`] in `no_std`.
+//! Pipeline error types (all implement [`core::error::Error`] in `no_std`).
 
 use core::convert::Infallible;
 use core::fmt::{self, Display};
 
-/// Output buffer did not have enough space for the encoded frame.
+/// Output buffer ran out of space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BufferFull;
 
@@ -17,12 +15,12 @@ impl Display for BufferFull {
 
 impl core::error::Error for BufferFull {}
 
-/// Input slice was shorter than required for a header or checksum trailer.
+/// Input slice was shorter than required.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Truncated {
-    /// Bytes present in the input slice.
+    /// Bytes present.
     pub available: usize,
-    /// Minimum bytes required.
+    /// Bytes required.
     pub needed:    usize,
 }
 
@@ -34,11 +32,9 @@ impl Display for Truncated {
 
 impl core::error::Error for Truncated {}
 
-/// Error returned by [`Encode::encode`](crate::format::Encode::encode) and
-/// [`Encoder`](crate::Encoder) helpers.
+/// Error from [`Encode::encode`](crate::format::Encode::encode) or [`Encoder`](crate::Encoder).
 ///
-/// For infallible formats like [`Raw`](crate::Raw), `EncodeError<Infallible, BufferFull>`
-/// converts directly into [`BufferFull`] via `From`/`?`.
+/// `EncodeError<Infallible, BufferFull>` converts directly to [`BufferFull`] via `?`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EncodeError<F, S = BufferFull> {
@@ -87,16 +83,16 @@ where
     }
 }
 
-/// Error returned by [`Decoder::next`](crate::Decoder::next) during stream deframing.
+/// Error from [`Decoder::next`](crate::Decoder::next).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DeframeError {
-    /// Deframed bytes exceeded the decoder buffer capacity.
+    /// Deframed frame exceeded the RX buffer capacity.
     FrameTooLong {
-        /// Capacity of the decoder's RX buffer in bytes.
+        /// RX buffer capacity in bytes.
         capacity: usize,
     },
-    /// Wire stream violated the framing format.
+    /// Wire bytes violated the framing format.
     InvalidFraming,
 }
 

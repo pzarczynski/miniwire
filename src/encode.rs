@@ -6,12 +6,10 @@ use crate::format::Encode;
 use crate::framing::{FrameEncoder, Framer};
 use crate::header::Header;
 
-/// Single-pass builder passed to [`Encoder::frame`].
+/// Builder passed to [`Encoder::frame`].
 ///
-/// Bytes written via [`bytes`](Self::bytes), [`header`](Self::header), and
-/// [`payload`](Self::payload) are streamed in order into both the active [`FrameEncoder`] and
-/// [`ChecksumDigest`]. After the first [`BufferFull`] error, the writer is poisoned and all
-/// subsequent writes fail with [`BufferFull`].
+/// Streams bytes into both the [`FrameEncoder`] and [`ChecksumDigest`]. Poisons itself on the
+/// first [`BufferFull`] so subsequent writes fail immediately.
 pub struct FrameWriter<'a, F: Framer + 'a, C: Checksum + 'a> {
     encoder: F::Encoder<'a>,
     digest:  C::Digest<'a>,
@@ -36,10 +34,6 @@ where
 
 impl<'a, F: Framer + 'a, C: Checksum + 'a> FrameWriter<'a, F, C> {
     /// Streams raw `bytes` into the frame and checksum digest.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BufferFull`] if the output buffer overflows or the writer is already poisoned.
     #[inline]
     pub fn bytes(&mut self, bytes: &[u8]) -> Result<(), BufferFull> {
         if self.failed {
@@ -53,22 +47,13 @@ impl<'a, F: Framer + 'a, C: Checksum + 'a> FrameWriter<'a, F, C> {
         Ok(())
     }
 
-    /// Encodes a [`Header`] into the frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BufferFull`] if the output buffer overflows or the writer is already poisoned.
+    /// Encodes `header` into the frame.
     #[inline]
     pub fn header<H: Header>(&mut self, header: &H) -> Result<(), BufferFull> {
         header.encode(|bytes| self.bytes(bytes))
     }
 
-    /// Serializes `value` using `format` directly into the frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EncodeError::Sink`] if the output buffer overflows or the writer is already
-    /// poisoned, or [`EncodeError::Format`] if `format` fails to serialize `value`.
+    /// Serializes `value` using `format` into the frame.
     #[inline]
     pub fn payload<S, T: ?Sized>(
         &mut self,
@@ -83,9 +68,6 @@ impl<'a, F: Framer + 'a, C: Checksum + 'a> FrameWriter<'a, F, C> {
 }
 
 /// Stateless TX pipeline combining a [`Framer`] and a [`Checksum`].
-///
-/// All encoding methods write directly into caller-owned buffers in a single pass with no
-/// intermediate allocation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Encoder<F, C = NoChecksum> {
     framing:  F,
@@ -93,7 +75,7 @@ pub struct Encoder<F, C = NoChecksum> {
 }
 
 impl<F> Encoder<F, NoChecksum> {
-    /// Creates an encoder with `framing` and [`NoChecksum`].
+    /// Creates an encoder with [`NoChecksum`].
     #[inline]
     #[must_use]
     pub const fn new(framing: F) -> Self {
@@ -109,14 +91,14 @@ impl<F, C> Encoder<F, C> {
         Self { framing, checksum }
     }
 
-    /// Returns a reference to the framing strategy.
+    /// Returns a reference to the framer.
     #[inline]
     #[must_use]
     pub const fn framing(&self) -> &F {
         &self.framing
     }
 
-    /// Returns a reference to the checksum strategy.
+    /// Returns a reference to the checksum.
     #[inline]
     #[must_use]
     pub const fn checksum(&self) -> &C {
@@ -132,32 +114,17 @@ impl<F, C> Encoder<F, C> {
 }
 
 impl<F: Framer, C: Checksum> Encoder<F, C> {
-    /// Returns the worst-case wire length for a frame with `body_len` unframed body bytes
-    /// (excluding the checksum trailer, which is added automatically).
-    ///
-    /// Saturates on overflow. For compile-time array sizing, combine the concrete framer's `const`
-    /// helper (e.g. [`Cobs::max_encoded_len`](crate::Cobs::max_encoded_len)) with
-    /// [`C::LEN`](Checksum::LEN).
+    /// Saturating worst-case wire length for `body_len` unframed bytes (checksum added
+    /// automatically).
     #[inline]
     #[must_use]
     pub fn max_len(&self, body_len: usize) -> usize {
         self.framing.max_encoded_len(body_len.saturating_add(C::LEN))
     }
 
-    /// Encodes a multi-part frame into `out` in a single pass, returning the number of wire bytes
-    /// written.
+    /// Encodes a multi-part frame into `out` in a single pass, returning the wire length written.
     ///
-    /// The `write` closure appends headers, raw slices, and formatted payloads in wire order,
-    /// after which the checksum trailer (if [`C::LEN`](Checksum::LEN) > 0) and framing delimiter
-    /// are finalized into `out`.
-    ///
-    /// # Errors
-    ///
-    /// Returns any error produced by `write`, or `BufferFull.into()` if `out` overflows (including
-    /// when `write` ignored an earlier [`BufferFull`]). On any error, `out` may contain partial
-    /// bytes and must not be transmitted.
-    ///
-    /// # Examples
+    /// On error, `out` may contain partial bytes and must not be transmitted.
     ///
     /// ```
     /// use miniwire::prelude::*;
@@ -197,12 +164,6 @@ impl<F: Framer, C: Checksum> Encoder<F, C> {
     }
 
     /// Shorthand for [`frame`](Self::frame) with a single formatted payload.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EncodeError::Sink`] if `out` overflows, or [`EncodeError::Format`] if `format`
-    /// fails to serialize `value`. On error, `out` may contain partial bytes and must not be
-    /// transmitted.
     #[inline]
     pub fn encode<S, T: ?Sized>(
         &self,
@@ -217,12 +178,6 @@ impl<F: Framer, C: Checksum> Encoder<F, C> {
     }
 
     /// Shorthand for [`frame`](Self::frame) with one header followed by a formatted payload.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EncodeError::Sink`] if `out` overflows, or [`EncodeError::Format`] if `format`
-    /// fails to serialize `value`. On error, `out` may contain partial bytes and must not be
-    /// transmitted.
     #[inline]
     pub fn encode_with_header<H: Header, S, T: ?Sized>(
         &self,

@@ -8,8 +8,6 @@ fn main() {
     let encoder = Encoder::new(Cobs);
     let mut decoder = Decoder::new(Cobs, [0u8; 64]);
 
-    // Encode two framed messages back-to-back into a wire stream.
-    // Each frame carries a little-endian `u16` channel ID header followed by raw bytes.
     let mut wire = [0u8; 128];
     let mut offset = 0;
 
@@ -22,7 +20,6 @@ fn main() {
 
     println!("encoded {offset} wire bytes: {:02x?}", &wire[..offset]);
 
-    // Simulate receiving the stream in small chunks (e.g. from a UART FIFO).
     for mut chunk in wire[..offset].chunks(5) {
         while let Some(result) = decoder.next(&mut chunk) {
             let frame = result.expect("valid COBS frame").skip_verify();

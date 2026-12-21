@@ -30,7 +30,6 @@ fn main() {
 
     println!("encoded {wire_len}/{TX_BUF_LEN} bytes on the wire");
 
-    // Feed bytes in small chunks into a statically sized decoder.
     let mut decoder = Decoder::new(Cobs, [0u8; RX_BUF_LEN]);
     for mut chunk in tx_buf[..wire_len].chunks(4) {
         while let Some(result) = decoder.next(&mut chunk) {

@@ -1,15 +1,11 @@
 crate::transparent_wrapper! {
-    /// Explicit little-endian wire encoding wrapper.
+    /// Explicit little-endian wire encoding.
     ///
-    /// Multi-byte integer [`Header`](crate::header::Header)s and multi-byte
-    /// [`Checksum`](crate::checksum::Checksum)s require `Le` or [`Be`] so wire byte order is
-    /// never left implicit.
+    /// Required on multi-byte integers and CRCs so wire byte order is never implicit.
     pub struct Le;
 
-    /// Explicit big-endian wire encoding wrapper.
+    /// Explicit big-endian wire encoding.
     ///
-    /// Multi-byte integer [`Header`](crate::header::Header)s and multi-byte
-    /// [`Checksum`](crate::checksum::Checksum)s require [`Le`] or `Be` so wire byte order is
-    /// never left implicit.
+    /// Required on multi-byte integers and CRCs so wire byte order is never implicit.
     pub struct Be;
 }

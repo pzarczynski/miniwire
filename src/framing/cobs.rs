@@ -1,7 +1,7 @@
 use super::{DeframeStatus, Deframer, FrameEncoder, Framer};
 use crate::error::BufferFull;
 
-/// Finds the index of the first `0x00` byte using safe word-at-a-time (SWAR) scanning.
+/// Finds the first `0x00` byte via safe word-at-a-time SWAR.
 #[inline]
 fn find_zero(bytes: &[u8]) -> Option<usize> {
     const WORD: usize = core::mem::size_of::<usize>();
@@ -14,8 +14,8 @@ fn find_zero(bytes: &[u8]) -> Option<usize> {
         let word = usize::from_ne_bytes(*chunk);
         let has_zero = word.wrapping_sub(LO) & !word & HI;
         if has_zero != 0 {
-            // Note: on the first zero byte in a word, lower bytes are all non-zero so
-            // `word.wrapping_sub(LO)` only borrows into the zero byte itself (never past it).
+            // Prior bytes are all non-zero, so `wrapping_sub(LO)` borrows at most into the first
+            // zero byte itself.
             #[cfg(target_endian = "little")]
             return Some(offset + (has_zero.trailing_zeros() as usize >> 3));
             #[cfg(not(target_endian = "little"))]
@@ -26,19 +26,15 @@ fn find_zero(bytes: &[u8]) -> Option<usize> {
     tail.iter().position(|&b| b == 0x00).map(|i| offset + i)
 }
 
-/// Consistent Overhead Byte Stuffing ([`Framer`] + [`Deframer`]) delimited by `0x00`.
+/// `0x00`-delimited COBS framing.
 ///
-/// - **Encoding**: emits minimal COBS (omits the redundant trailing `0x01` after a `0xFF` block;
-///   an empty frame encodes as `[0x01, 0x00]`). `0x00` never appears inside the encoded body.
-/// - **Decoding**: accepts both minimal and classic COBS, skips idle leading `0x00` bytes between
-///   frames, and automatically resynchronizes on the next `0x00` delimiter after
-///   [`DeframeStatus::FrameTooLong`] or [`DeframeStatus::InvalidFraming`].
+/// Emits minimal COBS; accepts both minimal and classic on decode, skips idle `0x00` bytes, and
+/// resyncs on the next `0x00` after errors.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Cobs;
 
 impl Cobs {
-    /// Returns the worst-case COBS wire length (including the trailing `0x00` delimiter) for
-    /// `raw_len` unframed bytes, saturating on overflow.
+    /// Saturating worst-case wire length for `raw_len` bytes, including the trailing `0x00`.
     #[inline]
     #[must_use]
     pub const fn max_encoded_len(raw_len: usize) -> usize {

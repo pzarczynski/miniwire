@@ -1,52 +1,40 @@
-//! Integrity checksum traits and implementations.
+//! Frame checksum traits and built-in implementations.
 //!
-//! With the `crc` feature enabled, [`Checksum`] is implemented for `crc::Crc`:
-//!
-//! - `Crc<u8, Table<L>>` directly (single-byte trailer has no endianness ambiguity)
-//! - [`Le<Crc<W, Table<L>>>`](crate::Le), [`Le<&Crc<W, Table<L>>>`](crate::Le),
-//!   [`Be<Crc<W, Table<L>>>`](crate::Be), and [`Be<&Crc<W, Table<L>>>`](crate::Be) for
-//!   `W` in `{u8, u16, u32, u64, u128}` and `L` in `{0 (NoTable), 1, 16}`
-//!
-//! Define CRC tables as `const` and pass them by reference (`&CRC32` or `Le(&CRC32)`) to avoid
-//! duplicating lookup tables across encoders and verifiers.
+//! With `crc`, [`Checksum`] is implemented for `Crc<u8, Table<L>>` and for
+//! [`Le`](crate::Le)/[`Be`](crate::Be) wrapping `Crc<W, Table<L>>` (owned or by reference, `W` in
+//! `u8`–`u128`, `L` in `{0, 1, 16}`). Pass const tables by reference to avoid duplicating lookup
+//! tables across encoders and verifiers.
 
-/// Incremental digest state created by [`Checksum::digest`].
+/// Incremental digest created by [`Checksum::digest`].
 pub trait ChecksumDigest {
-    /// Fixed-length serialized trailer bytes.
+    /// Fixed-length trailer bytes.
     type Output: AsRef<[u8]>;
 
-    /// Feeds `bytes` into the running digest.
+    /// Feeds `bytes` into the digest.
     fn update(&mut self, bytes: &[u8]);
 
-    /// Finalizes the digest and returns the wire trailer bytes.
-    ///
-    /// The returned slice length **must** equal [`Checksum::LEN`].
+    /// Finalizes the digest. Returned length must equal [`Checksum::LEN`].
     #[must_use]
     fn finalize(self) -> Self::Output;
 }
 
-/// Frame integrity checksum appended on TX and verified on RX.
+/// Frame integrity checksum.
 pub trait Checksum {
-    /// Incremental digest type used during single-pass encoding.
+    /// Incremental digest used by streaming encoding.
     type Digest<'a>: ChecksumDigest
     where
         Self: 'a;
 
-    /// Exact byte length of the serialized checksum trailer.
-    ///
-    /// [`ChecksumDigest::finalize`] must always return a slice of this exact length.
+    /// Exact trailer byte length returned by [`ChecksumDigest::finalize`].
     const LEN: usize;
 
-    /// Starts a fresh incremental digest.
+    /// Starts a fresh digest.
     #[must_use]
     fn digest(&self) -> Self::Digest<'_>;
 
-    /// Returns `true` if `trailer` matches the checksum of `payload` (must return `false` if
-    /// `trailer.len() != Self::LEN`).
+    /// Verifies `trailer` against `payload`; returns `false` if `trailer.len() != Self::LEN`.
     ///
-    /// The default implementation checks `trailer.len() == Self::LEN` and compares bytes with
-    /// `==`. Cryptographic MAC implementors should override this method with a constant-time
-    /// comparison.
+    /// Override with a constant-time comparison for cryptographic MACs.
     #[inline]
     #[must_use]
     fn verify(&self, payload: &[u8], trailer: &[u8]) -> bool {

@@ -40,7 +40,6 @@ fn main() {
 
     let telemetry = Telemetry { voltage_mv: 3310, current_ma: -125 };
 
-    // Build a stream containing one telemetry frame and one debug frame.
     let mut stream = [0u8; 128];
     let mut off = 0;
 
@@ -49,7 +48,6 @@ fn main() {
         .encode_with_header(&mut stream[off..], &tel_hdr, &Postcard, &telemetry)
         .expect("telemetry fits");
 
-    // Multi-part frame built via `FrameWriter`.
     let dbg_hdr = Zerocopy::new(WireHeader { kind: Kind::DebugLog, hop: 0, seq: U16::new(43) });
     off += serial_tx
         .frame(&mut stream[off..], |w| {
@@ -58,9 +56,7 @@ fn main() {
         })
         .expect("debug frame fits");
 
-    // Relay node: drop DebugLog frames via `peek_header` BEFORE spending CPU on CRC-32,
-    // verify Telemetry frames, bump `hop`, and forward as an unframed CRC-16 datagram
-    // without ever deserializing the Postcard payload.
+    // Drop DebugLog before spending CPU on CRC-32; relay Telemetry without deserializing it.
     let mut input = &stream[..off];
     let mut datagram = [0u8; 64];
 
@@ -85,7 +81,6 @@ fn main() {
             .encode_with_header(&mut datagram, &Zerocopy::new(forwarded_hdr), &Raw, &body)
             .expect("datagram fits");
 
-        // Destination node receives the unframed datagram and decodes it.
         let (rx_hdr, rx_body) = UnverifiedFrame::new(&datagram[..d_len])
             .verify(&CRC16)
             .expect("valid CRC-16")

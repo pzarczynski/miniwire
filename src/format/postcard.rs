@@ -3,14 +3,9 @@ use ::postcard::ser_flavors::Flavor;
 use super::{Decode, Encode};
 use crate::error::{EncodeError, PostcardError};
 
-/// `serde` payload format backed by [`postcard`].
+/// `serde` payload codec backed by [`postcard`]; rejects trailing bytes on decode.
 ///
-/// - **Encoding**: streams serialized bytes through a small stack buffer directly into the sink
-///   (no heap or intermediate full-payload buffer), preserving [`EncodeError::Sink`] if the sink
-///   fails.
-/// - **Decoding**: supports zero-copy borrowed types (`&'a str`, `&'a [u8]`) via
-///   [`postcard::take_from_bytes`] and rejects unconsumed bytes with
-///   [`PostcardError::TrailingBytes`].
+/// Streams serialized bytes through a 32 B stack buffer into the sink.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Postcard;
 

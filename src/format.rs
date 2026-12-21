@@ -1,4 +1,4 @@
-//! Payload serialization and deserialization traits and built-in formats.
+//! Payload codec traits and built-in formats.
 
 use core::convert::Infallible;
 
@@ -6,16 +6,10 @@ use crate::error::EncodeError;
 
 /// Streaming payload serializer.
 pub trait Encode<T: ?Sized> {
-    /// Serialization error type (distinct from sink [`BufferFull`](crate::error::BufferFull)
-    /// errors).
+    /// Serialization error type (kept distinct from sink errors).
     type Error;
 
-    /// Serializes `value` by passing byte chunks to `emit`, separating sink and format errors.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EncodeError::Sink`] if `emit` fails, or [`EncodeError::Format`] if serialization
-    /// fails.
+    /// Serializes `value` by passing byte chunks to `emit`.
     fn encode<E, F>(&self, value: &T, emit: F) -> Result<(), EncodeError<Self::Error, E>>
     where
         F: FnMut(&[u8]) -> Result<(), E>;
@@ -38,11 +32,7 @@ pub trait Decode<'a, T> {
     /// Deserialization error type.
     type Error;
 
-    /// Deserializes a value of type `T` from the complete payload slice `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Self::Error`] if `bytes` cannot be decoded into `T`.
+    /// Deserializes `T` from the complete payload slice `bytes`.
     fn decode(&self, bytes: &'a [u8]) -> Result<T, Self::Error>;
 }
 
@@ -55,10 +45,7 @@ impl<'a, S: Decode<'a, T> + ?Sized, T> Decode<'a, T> for &S {
     }
 }
 
-/// Pass-through format that encodes any `AsRef<[u8]>` verbatim and decodes to `&[u8]`.
-///
-/// Useful both for raw byte payloads and for zero-copy relaying of a
-/// [`VerifiedFrame`](crate::VerifiedFrame) across transports without deserializing it.
+/// Pass-through format for raw byte slices and zero-copy relay of [`VerifiedFrame`](crate::VerifiedFrame).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Raw;
 

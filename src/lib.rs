@@ -1,28 +1,13 @@
-//! Composable, sans-I/O wire-protocol pipeline for `no_std` Rust.
+//! Sans-I/O, `no_std` wire-protocol pipelines over caller-owned buffers (`#![forbid(unsafe_code)]`).
 //!
-//! Assemble byte-stream and datagram pipelines from independent framing, header, payload, and
-//! checksum stages — with single-pass TX, zero heap allocation, `#![forbid(unsafe_code)]`, and
-//! small traits for plugging in custom framing, checksums, headers, or codecs.
+//! # Stages
 //!
-//! ```text
-//! wire:   framing( header | payload | checksum )
-//!
-//! TX:     header + serialize(value) + checksum  ->  frame (single pass)
-//! RX:     bytes  ->  deframe  ->  verify  ->  split_header  ->  deserialize
-//! ```
-//!
-//! # Architecture
-//!
-//! | Stage        | TX                          | RX                                                    |
-//! | ------------ | --------------------------- | ----------------------------------------------------- |
-//! | Framing      | [`Encoder`] + [`Framer`](framing::Framer) ([`Cobs`], [`NoFraming`]) | [`Decoder`] + [`Deframer`](framing::Deframer) (streams) or [`UnverifiedFrame::new`] (datagrams) |
-//! | Verification | [`Checksum`](checksum::Checksum) ([`NoChecksum`], `crc::Crc`) | [`UnverifiedFrame::verify`] / [`UnverifiedFrame::skip_verify`] -> [`VerifiedFrame`] |
-//! | Headers      | [`Header`](header::Header) (`u8`/`i8`, [`Le`]/[`Be`], `[u8; N]`, `Zerocopy`) | [`VerifiedFrame::split_header`] / [`UnverifiedFrame::peek_header`] |
-//! | Payloads     | [`Encode`](format::Encode) ([`Raw`], `Postcard`) | [`VerifiedFrame::decode`] (zero-copy borrows from RX buffer) |
-//!
-//! Size RX buffers to `MAX_BODY + C::LEN` (deframed body plus
-//! [`Checksum::LEN`](checksum::Checksum::LEN) trailer) and TX buffers with
-//! [`Cobs::max_encoded_len`] for compile-time allocation.
+//! | Stage        | TX                                                                            | RX                                                                                              |
+//! | ------------ | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+//! | Framing      | [`Encoder`] + [`Framer`](framing::Framer) ([`Cobs`], [`NoFraming`])           | [`Decoder`] + [`Deframer`](framing::Deframer) (streams) or [`UnverifiedFrame::new`] (datagrams) |
+//! | Verification | [`Checksum`](checksum::Checksum) ([`NoChecksum`], `crc::Crc`)                 | [`UnverifiedFrame::verify`] / [`UnverifiedFrame::skip_verify`] -> [`VerifiedFrame`]             |
+//! | Headers      | [`Header`](header::Header) (`u8`/`i8`, [`Le`]/[`Be`], `[u8; N]`, `Zerocopy`)  | [`VerifiedFrame::split_header`] / [`UnverifiedFrame::peek_header`]                              |
+//! | Payloads     | [`Encode`](format::Encode) ([`Raw`], `Postcard`)                              | [`VerifiedFrame::decode`]                                                                       |
 //!
 //! ```
 //! use miniwire::prelude::*;
@@ -47,14 +32,14 @@
 //!
 //! # Cargo Features
 //!
-//! `default = []` enables only the dependency-free core. Optional dependencies are re-exported
-//! under `reexports` (see its docs regarding derive macros).
+//! Default features are empty (zero dependencies). Optional dependencies are re-exported under
+//! `reexports` (see its docs regarding derive macros).
 //!
-//! | Feature    | Enables                                                                               |
-//! | ---------- | ------------------------------------------------------------------------------------- |
-//! | `crc`      | [`checksum::Checksum`] impls for `crc::Crc` (`u8`, and `u8`–`u128` via [`Le`]/[`Be`]) |
-//! | `postcard` | `Postcard` `serde` format (streaming encode, rejects trailing bytes)                  |
-//! | `zerocopy` | `Zerocopy` typed wire header wrapper (`TryFromBytes + IntoBytes + Immutable`)         |
+//! | Feature    | Enables                                     |
+//! | ---------- | ------------------------------------------- |
+//! | `crc`      | [`checksum::Checksum`] impls for `crc::Crc` |
+//! | `postcard` | `Postcard` `serde` payload codec            |
+//! | `zerocopy` | `Zerocopy` typed wire header wrapper        |
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -79,7 +64,7 @@ macro_rules! transparent_wrapper {
                 Self(value)
             }
 
-            /// Unwraps and returns the inner value.
+            /// Returns the inner value.
             #[inline]
             #[must_use]
             pub fn into_inner(self) -> T {
@@ -110,9 +95,8 @@ pub mod header;
 
 /// Re-exports of enabled optional dependencies for version alignment.
 ///
-/// Derive macros for `serde` and `zerocopy` are not enabled by `miniwire` (which uses
-/// `default-features = false`), so add those crates directly with `features = ["derive"]` when
-/// deriving traits on your own types.
+/// `miniwire` depends on `serde` and `zerocopy` with `default-features = false`, so add them
+/// directly with `features = ["derive"]` when deriving traits on your own types.
 #[cfg(any(feature = "crc", feature = "postcard", feature = "zerocopy"))]
 pub mod reexports {
     #[cfg(feature = "crc")]
@@ -134,7 +118,7 @@ pub use framing::{Cobs, NoFraming};
 #[cfg(feature = "zerocopy")]
 pub use header::Zerocopy;
 
-/// Common types and traits re-exported for convenient glob imports.
+/// Common types and traits for glob imports.
 pub mod prelude {
     #[cfg(feature = "postcard")]
     pub use crate::Postcard;
