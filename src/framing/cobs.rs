@@ -266,7 +266,7 @@ impl Deframer for Cobs {
                         DecodePhase::Block { remaining: byte - 1, implicit_zero: byte != 0xFF };
                 }
                 DecodePhase::Discard => {
-                    let Some(pos) = find_zero(rem_input) else {
+                    let Some(pos) = rem_input.iter().position(|&b| b == 0x00) else {
                         rem_input = &[];
                         break DeframeStatus::NeedMore;
                     };
@@ -320,29 +320,32 @@ impl Deframer for Cobs {
 
                     let limit = usize::from(remaining).min(rem_input.len()).min(dst.len());
                     let chunk = &rem_input[..limit];
-                    if limit < core::mem::size_of::<usize>() {
-                        let mut bad = None;
-                        for (i, (d, &b)) in dst[..limit].iter_mut().zip(chunk).enumerate() {
-                            if b == 0x00 {
-                                bad = Some(i);
-                                break;
-                            }
-                            *d = b;
+                    let dst_chunk = &mut dst[..limit];
+
+                    // Single-pass word-SWAR copy: constant-size `[u8; WORD]` avoids `memcpy`.
+                    let mut i = 0usize;
+                    while i + WORD <= limit {
+                        let raw: [u8; WORD] = chunk[i..i + WORD].try_into().unwrap();
+                        if swar_zero(usize::from_ne_bytes(raw)) != 0 {
+                            break;
                         }
-                        if let Some(zero_pos) = bad {
-                            rem_input = &rem_input[zero_pos + 1..];
-                            phase = DecodePhase::Idle;
-                            len = 0;
-                            break DeframeStatus::InvalidFraming;
+                        dst_chunk[i..i + WORD].copy_from_slice(&raw);
+                        i += WORD;
+                    }
+
+                    let mut bad = None;
+                    for (j, (d, &b)) in dst_chunk[i..].iter_mut().zip(&chunk[i..]).enumerate() {
+                        if b == 0x00 {
+                            bad = Some(i + j);
+                            break;
                         }
-                    } else {
-                        if let Some(zero_pos) = find_zero(chunk) {
-                            rem_input = &rem_input[zero_pos + 1..];
-                            phase = DecodePhase::Idle;
-                            len = 0;
-                            break DeframeStatus::InvalidFraming;
-                        }
-                        dst[..limit].copy_from_slice(chunk);
+                        *d = b;
+                    }
+                    if let Some(zero_pos) = bad {
+                        rem_input = &rem_input[zero_pos + 1..];
+                        phase = DecodePhase::Idle;
+                        len = 0;
+                        break DeframeStatus::InvalidFraming;
                     }
                     len += limit;
                     rem_input = &rem_input[limit..];
