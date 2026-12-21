@@ -12,31 +12,33 @@ MCU-side flash, RAM, stack, and DWT cycle benchmarks for `miniwire` (excluded fr
 
 Flash includes the 8 B `.vector_table` entry. `baseline` is an empty `reset` loop. Every profile has `.data = 0`, `.bss = 0`. TX/RX pipelines use CRC-32/ISO-HDLC `Table<1>`.
 
+`app` is `.text` minus shared `compiler_builtins` (`memcpy`/`memmove`, including their 12 B `__aeabi_*` veneers, and `__aeabi_memclr4`) and panic/bounds-check stubs (`panics`).
+
 ### Raw COBS (encode + decode, `SMALL_MIXED`)
 
-| Profile | `.text` | `.rodata` | Flash |
-| --- | ---: | ---: | ---: |
-| `baseline` | 8 B | 0 B | 16 B |
-| `cobs-in-place` | 3,376 B | 32 B | 3,416 B |
-| `cobs-stream` | 1,834 B | 34 B | 1,876 B |
-| `cobs-crate` | 886 B | 34 B | 928 B |
-| `cobs-corncobs` | 1,334 B | 34 B | 1,376 B |
+| Profile | `app` | `memcpy` | `memmove` | `memclr4` | `panics` | `.text` | `.rodata` | Flash |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline` | 8 B | 0 B | 0 B | 0 B | 0 B | 8 B | 0 B | 16 B |
+| `cobs-in-place` | 926 B | 672 B | 0 B | 196 B | 32 B | 1,826 B | 34 B | 1,868 B |
+| `cobs-stream` | 918 B | 672 B | 0 B | 196 B | 24 B | 1,810 B | 34 B | 1,852 B |
+| `cobs-crate` | 666 B | 0 B | 0 B | 196 B | 24 B | 886 B | 34 B | 928 B |
+| `cobs-corncobs` | 434 B | 672 B | 0 B | 196 B | 32 B | 1,334 B | 34 B | 1,376 B |
 
 ### TX pipelines (`LARGE_BYTES_MSG`, `Le<u16>` + `Postcard` + CRC-32 + `Cobs`)
 
-| Profile | `.text` | `.rodata` | Flash |
-| --- | ---: | ---: | ---: |
-| `tx-in-place` | 3,786 B | 1,288 B | 5,082 B |
-| `tx-stream` | 2,084 B | 1,288 B | 3,380 B |
-| `tx-naive` (`cobs` + `crc` + `postcard`) | 1,734 B | 1,288 B | 3,030 B |
+| Profile | `app` | `memcpy` | `memmove` | `memclr4` | `panics` | `.text` | `.rodata` | Flash |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tx-in-place` | 788 B | 672 B | 0 B | 196 B | 24 B | 1,680 B | 1,288 B | 2,976 B |
+| `tx-stream` | 1,184 B | 672 B | 0 B | 196 B | 32 B | 2,084 B | 1,288 B | 3,380 B |
+| `tx-naive` (`cobs` + `crc` + `postcard`) | 826 B | 672 B | 0 B | 196 B | 40 B | 1,734 B | 1,288 B | 3,030 B |
 
 ### RX pipelines (`LARGE_BYTES_MSG`, `Cobs` + CRC-32 + `Le<u16>` + `Postcard`)
 
-| Profile | `.text` | `.rodata` | Flash |
-| --- | ---: | ---: | ---: |
-| `rx-miniwire` | 1,996 B | 1,308 B | 3,312 B |
-| `rx-naive` (`cobs`) | 1,202 B | 1,312 B | 2,522 B |
-| `rx-corncobs` (`corncobs`) | 1,616 B | 1,308 B | 2,932 B |
+| Profile | `app` | `memcpy` | `memmove` | `memclr4` | `panics` | `.text` | `.rodata` | Flash |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `rx-miniwire` | 1,056 B | 0 B | 0 B | 196 B | 24 B | 1,276 B | 1,308 B | 2,592 B |
+| `rx-naive` (`cobs`) | 990 B | 0 B | 0 B | 196 B | 16 B | 1,202 B | 1,312 B | 2,522 B |
+| `rx-corncobs` (`corncobs`) | 732 B | 672 B | 0 B | 196 B | 16 B | 1,616 B | 1,308 B | 2,932 B |
 
 ## On-target DWT & stack usage
 
@@ -53,6 +55,5 @@ On physical Cortex-M3/M4/M7/M33 silicon, `src/dwt.rs` wraps `DWT.CYCCNT` (`init`
 ## Notes
 
 - **Why `thumbv7em-none-eabihf` first:** 32-bit `usize` halves the SWAR stride vs x86-64, in-order execution exposes CRC latency, and hardware `DWT.CYCCNT` is standard on M4F/M7.
-- **In-place vs streaming flash:** `copy_within` in `Cobs::finish_in_place` links `compiler_builtins::mem::memmove` (1,410 B) on top of `memcpy` (660 B). `frame()` avoids `memmove` (`-1,540 B` on raw COBS, `-1,702 B` on TX).
-- **`EmitFlavor` stays linked on `InPlaceWriter`:** `tx-in-place` retains `EmitFlavor::try_extend` (126 B) because LLVM does not prove `InPlaceWriter::failed == false` across `header.encode(&mut writer)?`.
+- **In-place vs streaming flash:** zero-shift `Cobs::finish_in_place` avoids `memmove` completely (only shifting the prefix left by 1 byte in a loop on rare >= 255-byte zero-free runs). Combined with `Encode::encode_to_slice` eliminating `EmitFlavor` on `SliceWriter`, `tx-in-place` (`1,680 B` `.text`, `788 B` `app`) is **404 B smaller than `tx-stream`** and **54 B smaller than `tx-naive`** with zero scratch buffer. On RX, single-pass word-SWAR `Cobs::decode` avoids `memcpy` completely (`rx-miniwire` `1,276 B` `.text`, **340 B smaller than `rx-corncobs`** and within 74 B of `rx-naive`). Dynamic-length `copy_from_slice` still pulls in `memcpy` (660 B + 12 B veneer) via `Raw::encode_to_slice` (`cobs-in-place`), `postcard::to_slice` (`tx-in-place`), `CobsEncoder` (`cobs-stream`/`tx-stream`), `corncobs`, and `tx-naive`; `__aeabi_memclr4` (196 B) comes from zero-initializing `tx_buf`/`rx_buf` in `size_probe`.
 - **Skipped vs host `benchmarks/`:** zero-alloc check (enforced by `#![no_std]` without an allocator), wire-byte equivalence (`benchmarks/tests/alloc.rs`), wall-clock throughput, `large` (`collect_seq`), and CRC table-size comparisons (`NoTable`/`Table<16>` measure `crc`'s LUT rather than `miniwire` overhead; revisit only for on-target DWT flash-vs-cycles runs).

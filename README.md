@@ -29,7 +29,7 @@ const TX_BUF: usize = Cobs::max_encoded_len(RX_BUF);
 
 ### 2. Encode a frame
 
-For `Cobs` and `NoFraming`, `encode` and `encode_with_header` frame in place inside `tx` with no scratch buffer:
+For `Cobs` and `NoFraming`, `encode` and `encode_with_header` frame in place inside `tx` with no scratch buffer. The returned slice may begin after `tx[0]` to avoid shifting bytes; use `frame` for tightly-sized buffers or packing multiple frames sequentially from index `0`:
 
 ```rust
 # use miniwire::prelude::*;
@@ -46,7 +46,7 @@ struct Reading<'a> {
 }
 
 let mut tx = [0u8; TX_BUF];
-let len = ENCODER
+let wire = ENCODER
     .encode_with_header(&mut tx, &Le(1u16), &Postcard, &Reading { sensor: "imu0", temp_mc: 24_350 })
     .unwrap();
 ```
@@ -66,10 +66,10 @@ let len = ENCODER
 # #[derive(Serialize, Deserialize)]
 # struct Reading<'a> { sensor: &'a str, temp_mc: i32 }
 # let mut tx = [0u8; TX_BUF];
-# let len = ENCODER.encode_with_header(&mut tx, &Le(1u16), &Postcard, &Reading { sensor: "imu0", temp_mc: 24_350 }).unwrap();
+# let wire = ENCODER.encode_with_header(&mut tx, &Le(1u16), &Postcard, &Reading { sensor: "imu0", temp_mc: 24_350 }).unwrap();
 let mut decoder = Decoder::new(Cobs, [0u8; RX_BUF]);
 
-for mut chunk in tx[..len].chunks(8) {
+for mut chunk in wire.chunks(8) {
     while let Some(res) = decoder.next(&mut chunk) {
         let verified = res.unwrap().verify(&CRC32).unwrap();
         let (channel, body) = verified.split_header::<Le<u16>>().unwrap();
@@ -88,8 +88,8 @@ For packetized transports (UDP, radio, CAN-FD), use `NoFraming` on TX and `Unver
 # use miniwire::reexports::crc::{CRC_32_ISO_HDLC, Crc};
 # const CRC32: Le<Crc<u32>> = Le(Crc::<u32>::new(&CRC_32_ISO_HDLC));
 # let mut tx = [0u8; 32];
-let n = Encoder::with_checksum(NoFraming, &CRC32).encode(&mut tx, &Raw, b"ping").unwrap();
-let body = UnverifiedFrame::new(&tx[..n]).verify(&CRC32).unwrap();
+let wire = Encoder::with_checksum(NoFraming, &CRC32).encode(&mut tx, &Raw, b"ping").unwrap();
+let body = UnverifiedFrame::new(wire).verify(&CRC32).unwrap();
 assert_eq!(body.as_bytes(), b"ping");
 ```
 
@@ -144,10 +144,10 @@ Host medians (x86-64 Linux, `large_bytes`: ~220 B payload with a 200 B byte slic
 
 | Pipeline | CRC table   |    `opt` | `miniwire` | `naive_cobs` |
 | -------- | ----------- | -------: | ---------: | -----------: |
-| TX       | `Table<1>`  | 453.5 ns |   592.2 ns |     637.2 ns |
-| TX       | `Table<16>` | 239.7 ns |   253.5 ns |     296.0 ns |
-| RX       | `Table<1>`  | 509.7 ns |   607.2 ns |     792.2 ns |
-| RX       | `Table<16>` | 166.6 ns |   259.7 ns |     454.7 ns |
+| TX       | `Table<1>`  | 447.2 ns |   532.2 ns |     627.2 ns |
+| TX       | `Table<16>` | 224.7 ns |   209.7 ns |     294.7 ns |
+| RX       | `Table<1>`  | 527.2 ns |   547.2 ns |     782.2 ns |
+| RX       | `Table<16>` | 165.3 ns |   229.7 ns |     446.0 ns |
 
 Full tables and notes are in [benchmarks/README.md](benchmarks/README.md).
 

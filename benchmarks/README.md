@@ -17,37 +17,37 @@ cargo test -p miniwire-benchmarks
 
 | Pipeline | Fixture | `opt` | `miniwire` | `naive_cobs` |
 |---|---|---:|---:|---:|
-| TX (`opt_fused`) | `small` | 46.2 ns | 52.3 ns | 51.0 ns |
-| TX (`opt_fused`) | `large` | 451.0 ns | 617.2 ns | 659.7 ns |
-| TX (`opt_fused`) | `large_bytes` | 453.5 ns | 592.2 ns | 637.2 ns |
-| RX (`corncobs`) | `small` | 43.0 ns | 50.5 ns | 63.5 ns |
-| RX (`corncobs`) | `large` | 509.7 ns | 609.7 ns | 794.7 ns |
-| RX (`corncobs`) | `large_bytes` | 509.7 ns | 607.2 ns | 792.2 ns |
+| TX (`opt_fused`) | `small` | 44.8 ns | 44.0 ns | 54.2 ns |
+| TX (`opt_fused`) | `large` | 449.7 ns | 557.2 ns | 652.2 ns |
+| TX (`opt_fused`) | `large_bytes` | 447.2 ns | 532.2 ns | 627.2 ns |
+| RX (`corncobs`) | `small` | 39.1 ns | 49.9 ns | 61.6 ns |
+| RX (`corncobs`) | `large` | 509.7 ns | 549.7 ns | 789.6 ns |
+| RX (`corncobs`) | `large_bytes` | 527.2 ns | 547.2 ns | 782.2 ns |
 
 ### Pipelines (`Table<16>` CRC-32, 16 KB LUT)
 
 | Pipeline | Fixture | `opt` | `miniwire` | `naive_cobs` |
 |---|---|---:|---:|---:|
-| TX (`opt_two_pass`) | `small` | 47.9 ns | 55.4 ns | 51.6 ns |
-| TX (`opt_two_pass`) | `large` | 261.0 ns | 274.7 ns | 316.0 ns |
-| TX (`opt_two_pass`) | `large_bytes` | 239.7 ns | 253.5 ns | 296.0 ns |
-| RX (`corncobs`) | `small` | 44.0 ns | 49.3 ns | 66.0 ns |
-| RX (`corncobs`) | `large` | 167.8 ns | 266.0 ns | 456.0 ns |
-| RX (`corncobs`) | `large_bytes` | 166.6 ns | 259.7 ns | 454.7 ns |
+| TX (`opt_two_pass`) | `small` | 45.4 ns | 40.9 ns | 51.0 ns |
+| TX (`opt_two_pass`) | `large` | 245.3 ns | 219.1 ns | 313.5 ns |
+| TX (`opt_two_pass`) | `large_bytes` | 224.7 ns | 209.7 ns | 294.7 ns |
+| RX (`corncobs`) | `small` | 42.7 ns | 49.0 ns | 66.9 ns |
+| RX (`corncobs`) | `large` | 169.7 ns | 212.8 ns | 447.2 ns |
+| RX (`corncobs`) | `large_bytes` | 165.3 ns | 229.7 ns | 446.0 ns |
 
 ### Raw COBS framing
 
 | Fixture | `miniwire` enc | `cobs` enc | `corncobs` enc | `miniwire` dec | `cobs` dec | `corncobs` dec |
 |---|---:|---:|---:|---:|---:|---:|
-| `small_mixed` (32 B) | 20.1 ns | 27.8 ns | 25.3 ns | 28.0 ns | 55.2 ns | 15.1 ns |
-| `large_mixed` (512 B) | 279.7 ns | 408.5 ns | 312.2 ns | 309.7 ns | 772.2 ns | 137.2 ns |
-| `multi_no_zero` (512 B) | 62.6 ns | 409.7 ns | 165.3 ns | 72.6 ns | 999.7 ns | 18.2 ns |
-| `zero_heavy` (512 B) | 884.7 ns | 437.2 ns | 1.58 µs | 672.2 ns | 914.7 ns | 544.7 ns |
+| `small_mixed` (32 B) | 20.1 ns | 27.8 ns | 25.3 ns | 24.8 ns | 54.8 ns | 15.7 ns |
+| `large_mixed` (512 B) | 279.7 ns | 408.5 ns | 312.2 ns | 227.2 ns | 767.2 ns | 144.7 ns |
+| `multi_no_zero` (512 B) | 62.6 ns | 409.7 ns | 165.3 ns | 69.8 ns | 987.2 ns | 18.2 ns |
+| `zero_heavy` (512 B) | 884.7 ns | 437.2 ns | 1.58 µs | 824.7 ns | 969.7 ns | 552.2 ns |
 
 ## Notes
 
 - Read `fastest`/`median`, not `slowest`. `divan` reports the raw max sample, so a single OS preemption spike shows up as a multi-microsecond outlier when `iters` is low (100).
-- On `Table<1>` TX, `opt_fused` wins on x86-64 because byte-by-byte fusing hides COBS behind the ~409 ns serial `Table<1>` CRC chain on an out-of-order CPU. `miniwire` frames in place without a scratch buffer, which wins once CRC isn't a 1-byte-at-a-time latency bottleneck (`Table<16>`, hardware CRC, or no checksum).
-- `tx_pipeline_t16::opt_two_pass` uses a separate scratch buffer and `miniwire`'s SWAR COBS encoder; `miniwire` stays within ~14 ns of it with zero scratch buffer.
+- On `Table<1>` TX, `opt_fused` wins on `large` and `large_bytes` on x86-64 because byte-by-byte fusing hides COBS behind the ~409 ns serial `Table<1>` CRC chain on an out-of-order CPU (while `miniwire` edges it on `small`). `miniwire` frames in place without a scratch buffer, which wins once CRC isn't a 1-byte-at-a-time latency bottleneck (`Table<16>`, hardware CRC, or no checksum).
+- `tx_pipeline_t16::opt_two_pass` uses a separate scratch buffer and `miniwire`'s streaming SWAR COBS encoder; `miniwire`'s zero-shift in-place framing beats it by ~4–26 ns with zero scratch buffer.
 - `cobs` crate is faster than `miniwire` on `zero_heavy` encoding (frequent 0-2 B runs), and `corncobs` is faster on COBS decoding across the board.
 - These are host timings only; MCU (e.g. Cortex-M) cycle counts and flash/stack size are not measured here.
