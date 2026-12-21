@@ -26,6 +26,12 @@ fn find_zero(bytes: &[u8]) -> Option<usize> {
     tail.iter().position(|&b| b == 0x00).map(|i| offset + i)
 }
 
+/// Reserves worst-case COBS overhead so writes never catch up to unread bytes in place.
+#[inline]
+const fn min_in_place_head(out_len: usize) -> usize {
+    if out_len < 2 { 2 } else { (out_len - 1).div_ceil(255) + 1 }
+}
+
 /// `0x00`-delimited COBS framing.
 ///
 /// Emits minimal COBS; accepts both minimal and classic on decode, skips idle `0x00` bytes, and
@@ -139,6 +145,71 @@ impl Framer for Cobs {
     #[inline]
     fn begin<'a>(&'a self, out: &'a mut [u8]) -> Self::Encoder<'a> {
         CobsEncoder { out, code_idx: 0, write_idx: 1, code: 1, failed: false }
+    }
+
+    #[inline]
+    fn in_place_head(&self, out_len: usize) -> Option<usize> {
+        Some(min_in_place_head(out_len))
+    }
+
+    #[inline]
+    fn finish_in_place(
+        &self,
+        out: &mut [u8],
+        head: usize,
+        raw_len: usize,
+    ) -> Result<usize, BufferFull> {
+        // Intentionally mirrors `CobsEncoder::encode` using `copy_within` for overlapping ranges.
+        let min_head = min_in_place_head(out.len());
+        let end = head.checked_add(raw_len).ok_or(BufferFull)?;
+        if head < min_head || end > out.len() {
+            return Err(BufferFull);
+        }
+
+        let mut read = head;
+        let mut code_idx = 0usize;
+        let mut write_idx = 1usize;
+        let mut code = 1u8;
+
+        while read < end {
+            if code == 0xFF {
+                code_idx = write_idx;
+                write_idx += 1;
+                code = 1;
+            }
+
+            if out[read] == 0x00 {
+                out[code_idx] = code;
+                code_idx = write_idx;
+                write_idx += 1;
+                code = 1;
+                read += 1;
+                continue;
+            }
+
+            let max_run = usize::from(0xFF - code).min(end - read);
+            let run = find_zero(&out[read..read + max_run]).unwrap_or(max_run);
+            out.copy_within(read..read + run, write_idx);
+            write_idx += run;
+            read += run;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "run <= max_run <= 0xFF - code <= 254"
+            )]
+            {
+                code += run as u8;
+            }
+
+            if code == 0xFF {
+                out[code_idx] = 0xFF;
+            }
+        }
+
+        if code != 0xFF {
+            out[code_idx] = code;
+        }
+        out[write_idx] = 0x00;
+        Ok(write_idx + 1)
     }
 }
 

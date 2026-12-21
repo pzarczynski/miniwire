@@ -28,6 +28,27 @@ pub trait Framer {
     /// Begins streaming a frame into `out`.
     #[must_use]
     fn begin<'a>(&'a self, out: &'a mut [u8]) -> Self::Encoder<'a>;
+
+    /// Leading bytes to reserve in `out` for in-place framing, or `None` to force streaming.
+    ///
+    /// Reserve worst-case headroom; buffers smaller than [`max_encoded_len`](Self::max_encoded_len)
+    /// may fail with [`BufferFull`] even when the encoded frame would fit.
+    #[inline]
+    #[must_use]
+    fn in_place_head(&self, _out_len: usize) -> Option<usize> {
+        None
+    }
+
+    /// Frames `out[head..head + raw_len]` in place into `out[0..]`, returning the wire length.
+    #[inline]
+    fn finish_in_place(
+        &self,
+        _out: &mut [u8],
+        _head: usize,
+        _raw_len: usize,
+    ) -> Result<usize, BufferFull> {
+        Err(BufferFull)
+    }
 }
 
 impl<F: Framer + ?Sized> Framer for &F {
@@ -44,6 +65,21 @@ impl<F: Framer + ?Sized> Framer for &F {
     #[inline]
     fn begin<'a>(&'a self, out: &'a mut [u8]) -> Self::Encoder<'a> {
         (**self).begin(out)
+    }
+
+    #[inline]
+    fn in_place_head(&self, out_len: usize) -> Option<usize> {
+        (**self).in_place_head(out_len)
+    }
+
+    #[inline]
+    fn finish_in_place(
+        &self,
+        out: &mut [u8],
+        head: usize,
+        raw_len: usize,
+    ) -> Result<usize, BufferFull> {
+        (**self).finish_in_place(out, head, raw_len)
     }
 }
 
@@ -161,6 +197,24 @@ impl Framer for NoFraming {
     #[inline]
     fn begin<'a>(&'a self, out: &'a mut [u8]) -> Self::Encoder<'a> {
         NoFramingEncoder { out, pos: 0, failed: false }
+    }
+
+    #[inline]
+    fn in_place_head(&self, _out_len: usize) -> Option<usize> {
+        Some(0)
+    }
+
+    #[inline]
+    fn finish_in_place(
+        &self,
+        out: &mut [u8],
+        head: usize,
+        raw_len: usize,
+    ) -> Result<usize, BufferFull> {
+        if head != 0 || raw_len > out.len() {
+            return Err(BufferFull);
+        }
+        Ok(raw_len)
     }
 }
 
