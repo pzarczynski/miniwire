@@ -1,0 +1,50 @@
+[package]
+name         = "miniwire-fw-bench"
+description  = "MCU-side flash, RAM, stack, and DWT cycle benchmarks for `miniwire`"
+version      = "0.0.0"
+edition      = "2024"
+publish      = false
+rust-version = "1.88"
+
+[lib]
+test    = false
+doctest = false
+
+[features]
+default = []
+
+# Raw COBS encode + decode
+cobs-in-place = []
+cobs-stream   = []
+cobs-crate    = ["dep:cobs"]
+cobs-corncobs = ["dep:corncobs"]
+
+# TX pipelines (Le<u16> + Postcard + CRC-32 + COBS)
+tx-in-place = []
+tx-stream   = []
+tx-naive    = ["dep:cobs", "dep:postcard"]
+
+# RX pipelines (COBS + CRC-32 + Le<u16> + Postcard)
+rx-miniwire = []
+rx-naive    = ["dep:cobs", "dep:postcard"]
+rx-corncobs = ["dep:corncobs", "dep:postcard"]
+
+[dependencies]
+cobs     = { version = "0.5.1", default-features = false, optional = true }
+corncobs = { version = "0.1.4", default-features = false, optional = true }
+miniwire = { path = "..", default-features = false, features = ["crc", "postcard"] }
+postcard = { version = "1.2.0", default-features = false, optional = true }
+serde    = { version = "1.0.210", default-features = false, features = ["derive"] }
+
+[[bin]]
+name  = "size_probe"
+path  = "src/bin/size_probe.rs"
+test  = false
+bench = false
+
+[profile.release]
+opt-level     = "z"
+lto           = true
+codegen-units = 1
+debug         = false
+panic         = "abort"
