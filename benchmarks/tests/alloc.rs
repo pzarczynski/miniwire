@@ -3,7 +3,7 @@ use std::cell::Cell;
 
 use miniwire::prelude::*;
 use miniwire_benchmarks::fixtures::{
-    LARGE_MSG, LargeMsg, RX_BUF_LEN, SMALL_MSG, SmallMsg, TX_BUF_LEN,
+    LARGE_BYTES_MSG, LARGE_MSG, LargeMsg, RX_BUF_LEN, SMALL_MSG, SmallMsg, TX_BUF_LEN,
 };
 use miniwire_benchmarks::{rx, tx};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes};
@@ -104,4 +104,17 @@ fn tx_baselines_match_miniwire_wire_bytes() {
     let fused_len = tx::opt_fused(1, &LARGE_MSG, &mut fused);
     assert_eq!(&mw[..mw_len], &naive[..naive_len]);
     assert_eq!(&mw[..mw_len], &fused[..fused_len]);
+
+    let mut mw_bytes = [0u8; TX_BUF_LEN];
+    let bytes_len = tx::miniwire(1, &LARGE_BYTES_MSG, &mut mw_bytes);
+    let bytes_fused_len = tx::opt_fused(1, &LARGE_BYTES_MSG, &mut fused);
+    assert_eq!(&mw_bytes[..bytes_len], &mw[..mw_len]);
+    assert_eq!(&mw_bytes[..bytes_len], &fused[..bytes_fused_len]);
+
+    let t16_len = tx::miniwire_t16(1, &LARGE_MSG, &mut mw_bytes);
+    let t16_naive_len = tx::two_pass_t16(1, &LARGE_MSG, &mut scratch, &mut naive);
+    let t16_opt_len = tx::opt_two_pass_t16(1, &LARGE_MSG, &mut scratch, &mut fused);
+    assert_eq!(&mw_bytes[..t16_len], &mw[..mw_len]);
+    assert_eq!(&mw_bytes[..t16_len], &naive[..t16_naive_len]);
+    assert_eq!(&mw_bytes[..t16_len], &fused[..t16_opt_len]);
 }
